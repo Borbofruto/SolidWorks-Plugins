@@ -1,0 +1,21 @@
+# Binarios compilados e DLLs proprietarias redistribuiveis do SOLIDWORKS (nunca commitar Interops)
+**/bin/
+**/obj/
+*.dll
+*.pdb
+*.tlb
+
+# Temporarios de editores / Office / Windows
+~$*.xlsx
+.~lock.*
+*.tmp
+*.log
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# IDEs
+.vs/
+.vscode/
+*.user
+*.suo
