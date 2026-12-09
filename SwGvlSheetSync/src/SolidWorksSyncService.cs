@@ -7,7 +7,7 @@ using SolidWorks.Interop.swconst;
 
 namespace SwGvlSheetSync
 {
-    /// <summary>Snapshot do documento atualmente aberto no SOLIDWORKS e seu eventual vinculo GVL.</summary>
+    /// <summary>Snapshot do documento atualmente aberto no SOLIDWORKS e seu eventual vinculo salvo na peca/montagem.</summary>
     public class ActiveDocInfo
     {
         public bool HasDocument { get; set; }
@@ -20,14 +20,26 @@ namespace SwGvlSheetSync
         public bool IsLinkedToTxt { get; set; }
         public string LinkedTxtPath { get; set; }
         public GvlLinkConfig ExistingLinkConfig { get; set; }
+
+        /// <summary>Arquivo de referencia usado para resolver caminhos relativos da planilha (a propria peca ou o .txt).</summary>
+        public string ReferencePathForRelative
+        {
+            get
+            {
+                if (!string.IsNullOrWhiteSpace(FilePath)) return FilePath;
+                if (!string.IsNullOrWhiteSpace(LinkedTxtPath)) return LinkedTxtPath;
+                return "";
+            }
+        }
     }
 
-    /// <summary>Agrupa todos os componentes de uma montagem que consomem o mesmo arquivo .txt externo.</summary>
+    /// <summary>Agrupa todos os componentes de uma montagem que consomem o mesmo arquivo GVL (.txt) externo.</summary>
     public class LinkedTxtEntry
     {
         public string TxtPath { get; set; }
         public bool HasSpreadsheetLink { get; set; }
         public GvlLinkConfig LinkConfig { get; set; }
+        public string ReferenceFileForSource { get; set; }
         public List<string> ComponentNames { get; set; }
         public List<IModelDoc2> ModelDocs { get; set; }
 
@@ -38,7 +50,6 @@ namespace SwGvlSheetSync
         }
     }
 
-    /// <summary>Resultado da varredura de uma montagem aberta em busca de arquivos .txt vinculados.</summary>
     public class AssemblyScanResult
     {
         public string RootTitle { get; set; }
@@ -52,7 +63,6 @@ namespace SwGvlSheetSync
         }
     }
 
-    /// <summary>Relatorio final exibido no Log/UI apos atualizar uma Peca ou Montagem inteira.</summary>
     public class SyncReport
     {
         public bool Success { get; set; }
@@ -76,11 +86,8 @@ namespace SwGvlSheetSync
 
     /// <summary>
     /// Camada de integracao com a API COM do SOLIDWORKS 2025.
-    /// Centraliza toda interacao com IModelDoc2, IAssemblyDoc, IComponent2 e IEquationMgr:
-    /// - Leitura da unidade linear do documento ativo (mm, cm, m, in, ft, um)
-    /// - Vinculacao automatica de um .txt no Equation Manager + Rebuild
-    /// - Varredura recursiva de montagens deduplicando .txt compartilhados por varias pecas
-    /// - Atualizacao em lote: reexporta .txt -> recarrega equacoes em cada peca -> reconstroi montagem
+    /// O vinculo com a planilha/aba e armazenado diretamente na Custom Property "_GVL_Sync"
+    /// da propria Peca (.SLDPRT) ou Montagem (.SLDASM) — zero arquivos extras na pasta do projeto.
     /// </summary>
     public static class SolidWorksSyncService
     {
@@ -91,7 +98,6 @@ namespace SwGvlSheetSync
             return GetDocumentLinearUnit(doc);
         }
 
-        /// <summary>Consulta a preferencia de unidade linear configurada no documento SOLIDWORKS.</summary>
         public static SwLinearUnit GetDocumentLinearUnit(IModelDoc2 doc)
         {
             if (doc == null) return SwLinearUnit.Millimeters;
@@ -116,7 +122,50 @@ namespace SwGvlSheetSync
             }
         }
 
-        /// <summary>Coleta informacoes do documento ativo e carrega o .txt.gvl.json caso ja exista vinculo.</summary>
+        /// <summary>Le o vinculo GVL salvo na propriedade personalizada "_GVL_Sync" do modelo SOLIDWORKS.</summary>
+        public static GvlLinkConfig LoadLinkConfigFromModel(IModelDoc2 doc)
+        {
+            if (doc == null) return null;
+            try
+            {
+                CustomPropertyManager cpm = doc.Extension.get_CustomPropertyManager("");
+                if (cpm == null) return null;
+
+                string valOut = "";
+                string resolvedOut = "";
+                bool wasResolved = false;
+                bool linkToProp = false;
+                cpm.Get6(GvlLinkConfig.CustomPropertyName, false, out valOut, out resolvedOut, out wasResolved, out linkToProp);
+
+                if (string.IsNullOrWhiteSpace(valOut))
+                    return null;
+
+                return GvlLinkConfig.FromJson(valOut);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>Grava o vinculo GVL na propriedade personalizada "_GVL_Sync" do modelo SOLIDWORKS e marca documento como modificado.</summary>
+        public static void SaveLinkConfigToModel(IModelDoc2 doc, GvlLinkConfig cfg)
+        {
+            if (doc == null || cfg == null) return;
+            CustomPropertyManager cpm = doc.Extension.get_CustomPropertyManager("");
+            if (cpm == null)
+                throw new InvalidOperationException("Nao foi possivel acessar as Propriedades Personalizadas do documento.");
+
+            cpm.Add3(
+                GvlLinkConfig.CustomPropertyName,
+                (int)swCustomInfoType_e.swCustomInfoText,
+                cfg.ToJson(),
+                (int)swCustomPropertyAddOption_e.swCustomPropertyDeleteAndAdd);
+
+            // Marca o documento com '*' para o usuario lembrar de salvar a peca/montagem (Ctrl+S)
+            doc.SetSaveFlag();
+        }
+
         public static ActiveDocInfo GetActiveDocumentInfo(ISldWorks swApp)
         {
             var info = new ActiveDocInfo();
@@ -141,20 +190,17 @@ namespace SwGvlSheetSync
                     string fp = eqMgr.FilePath ?? "";
                     info.LinkedTxtPath = fp.Trim();
                     info.IsLinkedToTxt = eqMgr.LinkToFile && !string.IsNullOrEmpty(info.LinkedTxtPath);
-                    if (!string.IsNullOrEmpty(info.LinkedTxtPath))
-                    {
-                        try { info.ExistingLinkConfig = GvlLinkConfig.LoadForTxt(info.LinkedTxtPath); }
-                        catch { info.ExistingLinkConfig = null; }
-                    }
                 }
+
+                info.ExistingLinkConfig = LoadLinkConfigFromModel(doc);
             }
 
             return info;
         }
 
         /// <summary>
-        /// Fluxo completo de vinculacao: exporta a aba escolhida para .txt, grava o sidecar .txt.gvl.json,
-        /// conecta o .txt no Equation Manager do documento ativo e dispara Rebuild.
+        /// Fluxo completo de vinculacao: exporta a aba escolhida para .txt, grava o vinculo dentro
+        /// da propria Peca/Montagem (_GVL_Sync), conecta o .txt no Equation Manager e dispara Rebuild.
         /// </summary>
         public static ExportResult ConfigureExportAndLinkActiveDoc(
             ISldWorks swApp,
@@ -184,18 +230,19 @@ namespace SwGvlSheetSync
                 encodingMode,
                 docUnit);
 
-            // 2. Grava o arquivo de vinculo (.txt.gvl.json) ao lado do .txt
+            // 2. Grava o vinculo diretamente na Custom Property da propria peca/montagem (sem criar .json em disco)
+            string refPath = !string.IsNullOrWhiteSpace(doc.GetPathName()) ? doc.GetPathName() : fullTxtPath;
             var cfg = new GvlLinkConfig
             {
                 Version = 1,
-                SourcePath = GvlLinkConfig.MakeRelativeIfPossible(sourcePathOrUrl, fullTxtPath),
+                SourcePath = GvlLinkConfig.MakeRelativeIfPossible(sourcePathOrUrl, refPath),
                 SheetName = sheetName,
                 Columns = mapping ?? new GvlColumnMapping(),
                 EncodingMode = string.IsNullOrEmpty(encodingMode) ? "UTF8BOM" : encodingMode
             };
-            cfg.SaveForTxt(fullTxtPath);
+            SaveLinkConfigToModel(doc, cfg);
 
-            // 3. Vincula no Equation Manager da peca/montagem ativa (ordem obrigatoria: FilePath -> LinkToFile -> Update -> Evaluate -> Rebuild)
+            // 3. Vincula o .txt no Equation Manager do documento ativo e atualiza
             IEquationMgr eqMgr = doc.GetEquationMgr();
             if (eqMgr == null)
                 throw new InvalidOperationException("Nao foi possivel acessar o Equation Manager do documento ativo.");
@@ -209,10 +256,6 @@ namespace SwGvlSheetSync
             return exp;
         }
 
-        /// <summary>
-        /// Varre a montagem ativa (incluindo a montagem raiz e todos os subcomponentes nao suprimidos)
-        /// e agrupa os arquivos .txt externos encontrados, identificando quais possuem .gvl.json.
-        /// </summary>
         public static AssemblyScanResult ScanActiveAssembly(ISldWorks swApp, bool resolveLightweight)
         {
             var scan = new AssemblyScanResult();
@@ -237,7 +280,7 @@ namespace SwGvlSheetSync
             // Verifica a propria montagem raiz
             InspectModelForTxt(rootDoc, seenModelKeys, txtMap, scan);
 
-            // GetComponents(false) retorna todos os niveis da arvore (pecas e submontagens)
+            // Percorre todos os componentes (pecas e submontagens)
             object[] comps = assyDoc.GetComponents(false) as object[];
             if (comps != null)
             {
@@ -283,9 +326,10 @@ namespace SwGvlSheetSync
             if (docType != (int)swDocumentTypes_e.swDocPART && docType != (int)swDocumentTypes_e.swDocASSEMBLY)
                 return;
 
-            string modelKey = modelDoc.GetPathName();
-            if (string.IsNullOrWhiteSpace(modelKey))
-                modelKey = modelDoc.GetTitle() ?? Guid.NewGuid().ToString();
+            string modelPath = modelDoc.GetPathName() ?? "";
+            string modelKey = !string.IsNullOrWhiteSpace(modelPath)
+                ? modelPath
+                : (modelDoc.GetTitle() ?? Guid.NewGuid().ToString());
 
             if (!seenModelKeys.Add(modelKey))
                 return;
@@ -302,30 +346,37 @@ namespace SwGvlSheetSync
             string fullTxt = fp;
             try { fullTxt = Path.GetFullPath(fp); } catch { }
 
+            GvlLinkConfig modelCfg = LoadLinkConfigFromModel(modelDoc);
+            string refFile = !string.IsNullOrWhiteSpace(modelPath) ? modelPath : fullTxt;
+
             LinkedTxtEntry entry;
             if (!txtMap.TryGetValue(fullTxt, out entry))
             {
-                GvlLinkConfig cfg = null;
-                try { cfg = GvlLinkConfig.LoadForTxt(fullTxt); } catch { }
-
                 entry = new LinkedTxtEntry
                 {
                     TxtPath = fullTxt,
-                    HasSpreadsheetLink = (cfg != null),
-                    LinkConfig = cfg
+                    HasSpreadsheetLink = (modelCfg != null),
+                    LinkConfig = modelCfg,
+                    ReferenceFileForSource = refFile
                 };
                 txtMap[fullTxt] = entry;
             }
+            else if (!entry.HasSpreadsheetLink && modelCfg != null)
+            {
+                // Se outra peca da montagem tambem usa o mesmo .txt e possui o vinculo salvo, aproveita-o
+                entry.HasSpreadsheetLink = true;
+                entry.LinkConfig = modelCfg;
+                entry.ReferenceFileForSource = refFile;
+            }
 
-            string displayName = !string.IsNullOrEmpty(modelDoc.GetPathName())
-                ? Path.GetFileName(modelDoc.GetPathName())
+            string displayName = !string.IsNullOrEmpty(modelPath)
+                ? Path.GetFileName(modelPath)
                 : modelDoc.GetTitle();
 
             entry.ComponentNames.Add(displayName);
             entry.ModelDocs.Add(modelDoc);
         }
 
-        /// <summary>Ponto de entrada do botao "Atualizar GVL": detecta automaticamente se e Peca ou Montagem.</summary>
         public static SyncReport UpdateActiveDocumentOrAssembly(ISldWorks swApp, bool resolveLightweight)
         {
             var report = new SyncReport();
@@ -373,20 +424,21 @@ namespace SwGvlSheetSync
             string txtPath = (eqMgr.FilePath ?? "").Trim();
             if (string.IsNullOrEmpty(txtPath) || !eqMgr.LinkToFile)
             {
-                report.Warnings.Add("Esta peca nao possui nenhum arquivo .txt externo vinculado. Use o painel abaixo para configurar uma planilha.");
+                report.Warnings.Add("Esta peca nao possui nenhum arquivo GVL (.txt) externo vinculado.");
                 return;
             }
 
-            GvlLinkConfig cfg = GvlLinkConfig.LoadForTxt(txtPath);
+            GvlLinkConfig cfg = LoadLinkConfigFromModel(partDoc);
             if (cfg == null)
             {
                 report.Warnings.Add(string.Format(
-                    "O arquivo '{0}' nao possui vinculo de planilha (.gvl.json). Configure a planilha no painel para habilita-lo.",
+                    "Esta peca usa '{0}', mas ainda nao tem planilha vinculada. Use 'Configurar GVL' para vincular.",
                     Path.GetFileName(txtPath)));
                 return;
             }
 
-            string resolvedSource = cfg.ResolveSourcePath(txtPath);
+            string refFile = !string.IsNullOrWhiteSpace(partDoc.GetPathName()) ? partDoc.GetPathName() : txtPath;
+            string resolvedSource = cfg.ResolveSourcePath(refFile);
             SwLinearUnit docUnit = GetDocumentLinearUnit(partDoc);
             try
             {
@@ -398,8 +450,6 @@ namespace SwGvlSheetSync
                     cfg.EncodingMode,
                     docUnit);
 
-                cfg.SaveForTxt(txtPath);
-
                 eqMgr.UpdateValuesFromExternalEquationFile();
                 eqMgr.EvaluateAll();
                 partDoc.ForceRebuild3(false);
@@ -408,11 +458,8 @@ namespace SwGvlSheetSync
                 report.UpdatedModelCount = 1;
                 report.TotalVariablesExported = exp.VariableCount;
                 report.LastEvaluatedRows = exp.EvaluatedRows;
-                report.Messages.Add(string.Format("Atualizado: {0} ({1} var.) <- Aba '{2}'{3}",
-                    Path.GetFileName(txtPath),
-                    exp.VariableCount,
-                    cfg.SheetName,
-                    exp.EvaluatesToWrittenToSheet ? " [Evaluates to gravado na .xlsx]" : ""));
+                report.Messages.Add(string.Format("Atualizado: {0} ({1} var.) <- Aba '{2}'",
+                    Path.GetFileName(txtPath), exp.VariableCount, cfg.SheetName));
 
                 foreach (string w in exp.Warnings) report.Warnings.Add(w);
             }
@@ -438,18 +485,17 @@ namespace SwGvlSheetSync
             if (linkedWithSheet.Count == 0)
             {
                 report.Warnings.Add(string.Format(
-                    "Nenhum .txt com vinculo de planilha encontrado entre {0} modelo(s) da montagem.",
+                    "Nenhuma peca com planilha vinculada encontrada entre {0} modelo(s) da montagem.",
                     scan.TotalUniqueModelsScanned));
                 return;
             }
 
             var updatedDocs = new HashSet<IModelDoc2>();
 
-            // Atualiza cada .txt unico uma unica vez e propaga para todos os componentes que o consomem
             foreach (LinkedTxtEntry entry in linkedWithSheet)
             {
                 GvlLinkConfig cfg = entry.LinkConfig;
-                string resolvedSource = cfg.ResolveSourcePath(entry.TxtPath);
+                string resolvedSource = cfg.ResolveSourcePath(entry.ReferenceFileForSource);
                 SwLinearUnit targetUnit = entry.ModelDocs.Count > 0
                     ? GetDocumentLinearUnit(entry.ModelDocs[0])
                     : GetDocumentLinearUnit(assyRootDoc);
@@ -462,8 +508,6 @@ namespace SwGvlSheetSync
                         entry.TxtPath,
                         cfg.EncodingMode,
                         targetUnit);
-
-                    cfg.SaveForTxt(entry.TxtPath);
 
                     foreach (IModelDoc2 mDoc in entry.ModelDocs)
                     {
@@ -494,7 +538,6 @@ namespace SwGvlSheetSync
                 }
             }
 
-            // Reconstroi primeiro os filhos afetados e por ultimo a montagem raiz para propagar posicionamentos
             foreach (IModelDoc2 mDoc in updatedDocs)
             {
                 if (!object.ReferenceEquals(mDoc, assyRootDoc))

@@ -18,10 +18,10 @@ A ideia central é simples: **você faz toda a organização, cálculos e engenh
   - Localiza automaticamente **`Variável`**, **`Valor / Equação`** e **`Comentário`** em qualquer posição ou ordem de coluna, ignorando espaços, acentos e maiúsculas/minúsculas.
   - Se alguma das 3 colunas não bater com os nomes padrão, o painel destaca em amarelo qual faltou e permite escolher na lista de cabeçalhos reais da aba ou digitar o nome exato.
   - Crie quantas colunas extras de organização quiser (`Tipo`, `Categoria`, `Norma`, `Peça`, `Memorial`, fórmulas auxiliares) — o Add-in exporta apenas os campos do SOLIDWORKS.
-- **Padrão igual ao *Equations* do SOLIDWORKS + `Evaluates to` com conversão de unidades**:
-  - Botão **`Nova .xlsx`** cria uma planilha limpa já nas colunas `Variável | Valor / Equação | Evaluates to | Comentário` (sem coluna separada de unidade).
-  - Avaliador próprio em C# converte unidades automaticamente (`mm`, `cm`, `m`, `um`, `in`, `ft`, `deg`, `rad`) para a unidade linear do documento ativo no SOLIDWORKS, exibindo uma prévia ao vivo no painel e gravando o resultado de volta na coluna `Evaluates to` da `.xlsx` (quando o arquivo não estiver bloqueado pelo editor).
-- **Vínculos portáteis (`.txt.gvl.json`)**: salva os metadados ao lado do `.txt` usando caminho relativo sempre que possível, sobrevivendo a cópias de pasta e *Pack and Go*.
+- **Prévia `Evaluates to` com conversão de unidades direto no painel do SOLIDWORKS**:
+  - Botão **`Nova .xlsx`** cria uma planilha minimalista e universal com apenas 3 colunas (`Variável | Valor / Equação | Comentário`), sem coluna separada de unidade nem travas que limitem a edição em diferentes editores.
+  - Avaliador próprio em C# converte unidades automaticamente (`mm`, `cm`, `m`, `um`, `in`, `ft`, `deg`, `rad`) para a unidade linear do documento ativo no SOLIDWORKS, exibindo uma grade somente leitura **`Evaluates to`** direto no painel lateral.
+- **Pasta do projeto 100% limpa (zero arquivos extras)**: o vínculo (planilha + aba + colunas) fica gravado **dentro da própria peça ou montagem** (`.SLDPRT` / `.SLDASM`, na propriedade personalizada `_GVL_Sync`) usando caminho relativo sempre que possível. Na pasta do projeto ficam apenas a peça, o `.txt` (`<Peça>_GVL.txt`) e a planilha (`<Peça>_Planilha.xlsx`).
 
 ---
 
@@ -36,7 +36,7 @@ A ideia central é simples: **você faz toda a organização, cálculos e engenh
    - Se a pasta `bin\` ainda não existir (como logo após clonar do GitHub), o instalador compila `SwGvlSheetSync.dll` automaticamente usando o compilador nativo `.NET Framework 4.8` do Windows e as Interops da sua instalação do SOLIDWORKS.
 4. Abra o SOLIDWORKS. Você verá:
    - O ícone **GVL Planilha** na barra lateral direita (**Task Pane**).
-   - A aba **GVL Planilha** no **CommandManager** (em Peças e Montagens) com os botões **Atualizar GVL** e **Configurar Planilha**.
+   - A aba **GVL Planilha** no **CommandManager** (em Peças e Montagens) com os 3 botões principais: **Atualizar GVL**, **Configurar GVL** e **Abrir Planilha**.
 
 ### Desinstalação
 
@@ -49,33 +49,29 @@ Feche o SOLIDWORKS e execute **`Desinstalar_Addin_SolidWorks2025.bat`**.
 ### 1. Criar ou vincular uma planilha a uma Peça (ou Montagem)
 
 1. Abra sua Peça (`.SLDPRT`) ou Montagem (`.SLDASM`) no SOLIDWORKS.
-2. Abra o painel lateral **GVL Planilha** (no Task Pane à direita ou pelo botão **Configurar Planilha** no CommandManager).
-3. Na seção **Vincular / Trocar Planilha deste Documento**:
-   - **Se já tem uma planilha**: clique em **`...`** para escolher o `.xlsx`, `.ods` ou `.gsheet` (ou cole a URL do Google Sheets e clique em **Carregar Abas**).
-   - **Se quer começar do zero**: clique em **`Nova .xlsx`** — ele já sugere a pasta da peça, cria a planilha limpa com as colunas padrão e oferece abri-la direto no ONLYOFFICE/Excel.
-   - Use o botão **`Abrir`** sempre que quiser abrir rapidamente a planilha vinculada no seu editor padrão.
-4. Em **2. Aba da Planilha**, selecione a aba correspondente àquela peça.
-   - O Add-in inspeciona os cabeçalhos automaticamente. Se algum dos 3 (`Variável`, `Valor / Equação`, `Comentário`) não for encontrado, o campo fica destacado em amarelo para você selecionar ou editar o nome da coluna.
-   - A grade **Evaluates to** abaixo já mostra uma prévia calculada na unidade do documento ativo (e destaca em vermelho eventuais erros de sintaxe ou conflito de unidades).
-5. Em **3. Pasta de saída**, confirme a pasta e o nome do arquivo `.txt` (por padrão, na mesma pasta da peça).
-6. Clique em **`Salvar Vínculo, Exportar .txt e Vincular`**:
-   - Gera o `.txt` no formato `"[variavel]" = [valor/equacao] '[comentario]`.
-   - Salva o vínculo `<arquivo>.txt.gvl.json` ao lado do `.txt`.
-   - Conecta automaticamente o `.txt` no *Equation Manager* do SOLIDWORKS e reconstrói a peça.
+2. Clique em **Configurar GVL** no CommandManager (ou abra a aba **GVL Planilha** no Task Pane à direita).
+3. Na seção **Configurar Planilha e GVL (.txt)**:
+   - **Se já tem uma planilha**: clique em **`...`** para escolher o `.xlsx`, `.ods` ou `.gsheet` (ou cole a URL do Google Sheets e pressione `Enter`). As abas são carregadas automaticamente com a **1ª aba** selecionada por padrão.
+   - **Se quer começar do zero**: clique em **`Nova .xlsx`** — ele sugere `<Peça>_Planilha.xlsx` na pasta da peça, cria uma planilha limpa (`Variável | Valor / Equação | Comentário`) e oferece abri-la direto no ONLYOFFICE/Excel.
+4. Em **2. Aba da Planilha**, confirme ou troque a aba correspondente à peça.
+   - O Add-in verifica os 3 cabeçalhos automaticamente. Se algum (`Variável`, `Valor / Equação` ou `Comentário`) não for encontrado, o campo fica destacado em amarelo para você selecionar ou editar o nome da coluna.
+   - A grade **Prévia (`Evaluates to`)** abaixo mostra os valores calculados na unidade do documento ativo (e destaca em vermelho eventuais erros de sintaxe ou conflito de unidades).
+5. Em **3. Arquivo GVL de saída (.txt)**, o padrão sugerido é `<Peça>_GVL.txt`; clique em **`...`** (janela padrão moderna do Windows) se quiser mudar a pasta ou o nome do `.txt`.
+6. Clique em **`Salvar Configuração e Vincular`** — ou diretamente em **`Atualizar GVL`** no CommandManager (se a peça ainda não tiver `.txt` vinculado, **Atualizar GVL** abre automaticamente o diálogo do Windows perguntando onde salvar, cria o `.txt`, salva o vínculo dentro da própria peça, vincula no SOLIDWORKS e dá Rebuild).
+   - Lembre-se de salvar a peça (`Ctrl + S` no SOLIDWORKS) para persistir o vínculo dentro do `.SLDPRT` / `.SLDASM`.
 
-> Para trocar de planilha ou de aba depois, basta abrir o painel naquela peça, selecionar a nova planilha/aba e clicar em **Salvar Vínculo, Exportar .txt e Vincular** novamente.
+> Sempre que quiser editar a planilha da peça ou montagem aberta, basta clicar no botão **`Abrir Planilha`** no CommandManager.
 
 ### 2. Atualizar uma Montagem inteira com 1 clique
 
 1. Edite seus parâmetros na planilha (no ONLYOFFICE, Excel, LibreOffice ou Google Sheets) e salve (`Ctrl + S`).
-2. Com a **Montagem aberta** no SOLIDWORKS:
-   - Clique em **`Atualizar GVL`** no CommandManager (ou **`Atualizar GVL da Montagem (Todas as Peças)`** no painel lateral).
+2. Com a **Montagem aberta** no SOLIDWORKS, clique em **`Atualizar GVL`** no CommandManager.
 3. O Add-in automaticamente:
-   - (Opcional) Resolve componentes leves (*Lightweight*) se a opção estiver marcada.
+   - (Opcional) Resolve componentes leves (*Lightweight*) se a opção estiver marcada no painel.
    - Varre toda a árvore da montagem coletando cada `.txt` externo único.
-   - Atualiza todos os `.txt` que possuem `.gvl.json` a partir de suas respectivas abas.
+   - Atualiza todos os `.txt` cujas peças possuem vínculo de planilha salvo (`_GVL_Sync`) a partir de suas respectivas abas.
    - Recarrega as equações em cada peça afetada e reconstrói a montagem inteira.
-4. Use **`Listar Peças com Planilha nesta Montagem`** no painel lateral sempre que quiser auditar quais peças estão puxando de quais `.txt` e abas.
+4. Use **`Ver peças vinculadas nesta montagem`** no painel lateral sempre que quiser auditar quais peças estão puxando de quais `.txt` e abas.
 
 ---
 
@@ -87,7 +83,6 @@ Feche o SOLIDWORKS e execute **`Desinstalar_Addin_SolidWorks2025.bat`**.
 | --- | :---: | --- |
 | **`Variável`** *(ou `Nome`, `Var`, `GVL`)* | Sim | Nome da Global Variable no SOLIDWORKS (sem precisar digitar aspas). |
 | **`Valor / Equação`** *(ou `Valor`, `Equação`, `Expressão`)* | Sim | Número com unidade (`250mm`, `0.25in`, `45deg`), número puro (`6`), equação do SOLIDWORKS (`"Largura" - 2 * "Espessura"`) ou fórmula da própria planilha (`=B2*2`). |
-| **`Evaluates to`** *(ou `Avalia para`)* | Não | Ignorada na exportação do `.txt`. Quando presente numa `.xlsx` local não bloqueada, recebe automaticamente os resultados calculados pelo Add-in. |
 | **`Comentário`** *(ou `Descrição`, `Obs`)* | Opcional | Exportado após `'` no `.txt`. |
 | **`Ativo`** *(ou `Exportar`, `Usar`)* | Opcional | Se você criar essa coluna e colocar `Não`, `N`, `0` ou `Inativo` em uma linha, ela é ignorada sem precisar apagar da planilha. |
 | *Qualquer outra coluna* | Livre | Ignorada na exportação — use livremente para organização (`Categoria`, `Tipo`, `Peça`, `Norma`, cálculos auxiliares...). |
@@ -128,8 +123,6 @@ Feche o SOLIDWORKS e execute **`Desinstalar_Addin_SolidWorks2025.bat`**.
   - Confirme que rodou `Instalar_Addin_SolidWorks2025.bat` aceitando a elevação de Administrador.
 - **Erro "O arquivo já está sendo usado por outro processo" ao recompilar**:
   - Feche o SOLIDWORKS completamente antes de executar `Recompilar_Addin.bat`.
-- **Coluna `Evaluates to` não atualizou dentro da `.xlsx` aberta no ONLYOFFICE**:
-  - Enquanto o ONLYOFFICE/Excel está com a `.xlsx` aberta, o Windows bloqueia escritas externas para proteger o arquivo contra corrupção. O `.txt`, o SOLIDWORKS e a grade `Evaluates to` do painel lateral atualizam normalmente; a gravação dentro da `.xlsx` ocorre automaticamente na próxima sincronização com a planilha fechada.
 - **Google Sheets pediu login**:
   - Para acesso direto por URL ou `.gsheet` sem OAuth, compartilhe a planilha com *"Qualquer pessoa com o link (Leitor)"* — ou salve a planilha em formato `.xlsx` na pasta local sincronizada do Google Drive.
 
@@ -137,4 +130,4 @@ Feche o SOLIDWORKS e execute **`Desinstalar_Addin_SolidWorks2025.bat`**.
 
 ## Documentação técnica e manutenção
 
-Para entender a arquitetura interna, estrutura de pastas, schema do `.gvl.json`, ciclo de vida COM e como modificar ou estender o Add-in, consulte **[docs/ARQUITETURA.md](./docs/ARQUITETURA.md)**.
+Para entender a arquitetura interna, estrutura de pastas, armazenamento do vínculo dentro do `.SLDPRT`/`.SLDASM`, ciclo de vida COM e como modificar ou estender o Add-in, consulte **[docs/ARQUITETURA.md](./docs/ARQUITETURA.md)**.

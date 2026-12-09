@@ -129,6 +129,44 @@ function Draw-SyncBadge {
     $circleBrush.Dispose(); $arcPen.Dispose()
 }
 
+function Draw-OpenArrowBadge {
+    param([System.Drawing.Graphics]$g, [float]$x, [float]$y, [float]$s)
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $r = $s * 0.34
+    $cx = $x + $s * 0.66
+    $cy = $y + $s * 0.66
+
+    $circleBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 16, 137, 62))
+    $g.FillEllipse($circleBrush, $cx - $r, $cy - $r, $r * 2, $r * 2)
+
+    $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::White, [Math]::Max(1.4, $s * 0.075))
+    $pen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
+    $pen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
+    $d = $r * 0.48
+    $g.DrawLine($pen, $cx - $d, $cy + $d, $cx + $d, $cy - $d)
+    $g.DrawLine($pen, $cx, $cy - $d, $cx + $d, $cy - $d)
+    $g.DrawLine($pen, $cx + $d, $cy - $d, $cx + $d, $cy)
+
+    $circleBrush.Dispose(); $pen.Dispose()
+}
+
+function Draw-GearBadge {
+    param([System.Drawing.Graphics]$g, [float]$x, [float]$y, [float]$s)
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $r = $s * 0.34
+    $cx = $x + $s * 0.66
+    $cy = $y + $s * 0.66
+
+    $circleBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 71, 85, 105))
+    $g.FillEllipse($circleBrush, $cx - $r, $cy - $r, $r * 2, $r * 2)
+
+    $ringPen = New-Object System.Drawing.Pen([System.Drawing.Color]::White, [Math]::Max(1.4, $s * 0.08))
+    $ir = $r * 0.42
+    $g.DrawEllipse($ringPen, $cx - $ir, $cy - $ir, $ir * 2, $ir * 2)
+
+    $circleBrush.Dispose(); $ringPen.Dispose()
+}
+
 $sizes = @(20, 32, 40, 64, 96, 128)
 foreach ($sz in $sizes) {
     # Icone quadrado do Task Pane
@@ -141,13 +179,24 @@ foreach ($sz in $sizes) {
     $bmpTp.Save((Join-Path $iconDir "taskpane_$sz.png"), [System.Drawing.Imaging.ImageFormat]::Png)
     $bmpTp.Dispose()
 
-    # Faixa horizontal de 2 icones para o CommandManager ([0] Atualizar GVL, [1] Configurar Planilha)
-    $bmpTb = New-Object System.Drawing.Bitmap(($sz * 2), $sz, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+    # Faixa horizontal de 3 icones para o CommandManager:
+    # [0] Atualizar GVL  |  [1] Configurar GVL  |  [2] Abrir Planilha
+    $bmpTb = New-Object System.Drawing.Bitmap(($sz * 3), $sz, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $gTb = [System.Drawing.Graphics]::FromImage($bmpTb)
     $gTb.Clear([System.Drawing.Color]::Transparent)
+
+    # [0] Atualizar GVL (Azul + sync)
     Draw-SheetIcon -g $gTb -x 0 -y 0 -s $sz -accent ([System.Drawing.Color]::FromArgb(255, 22, 119, 255))
     Draw-SyncBadge -g $gTb -x 0 -y 0 -s $sz
-    Draw-SheetIcon -g $gTb -x $sz -y 0 -s $sz -accent ([System.Drawing.Color]::FromArgb(255, 16, 137, 62))
+
+    # [1] Configurar GVL (Slate + engrenagem)
+    Draw-SheetIcon -g $gTb -x $sz -y 0 -s $sz -accent ([System.Drawing.Color]::FromArgb(255, 71, 85, 105))
+    Draw-GearBadge -g $gTb -x $sz -y 0 -s $sz
+
+    # [2] Abrir Planilha (Verde + seta externa)
+    Draw-SheetIcon -g $gTb -x ($sz * 2) -y 0 -s $sz -accent ([System.Drawing.Color]::FromArgb(255, 16, 137, 62))
+    Draw-OpenArrowBadge -g $gTb -x ($sz * 2) -y 0 -s $sz
+
     $gTb.Dispose()
     $bmpTb.Save((Join-Path $iconDir "toolbar_$sz.png"), [System.Drawing.Imaging.ImageFormat]::Png)
     $bmpTb.Dispose()

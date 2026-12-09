@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Text;
 using System.Web.Script.Serialization;
 
 namespace SwGvlSheetSync
@@ -12,22 +11,10 @@ namespace SwGvlSheetSync
     /// </summary>
     public class GvlColumnMapping
     {
-        /// <summary>Cabecalho da coluna com o nome da variavel global no SOLIDWORKS (obrigatorio).</summary>
         public string NameColumn { get; set; }
-
-        /// <summary>Cabecalho da coluna com o valor ou equacao do SOLIDWORKS (obrigatorio).</summary>
         public string ValueColumn { get; set; }
-
-        /// <summary>Cabecalho opcional de unidade separada (mantido apenas para compatibilidade com planilhas antigas).</summary>
         public string UnitColumn { get; set; }
-
-        /// <summary>Cabecalho da coluna de comentario exportado apos apostrofo (') no .txt.</summary>
         public string CommentColumn { get; set; }
-
-        /// <summary>Cabecalho da coluna 'Evaluates to' onde o Add-in pode gravar os resultados calculados.</summary>
-        public string EvaluatesToColumn { get; set; }
-
-        /// <summary>Cabecalho opcional 'Ativo'/'Exportar' para ignorar linhas marcadas como 'Nao'.</summary>
         public string ActiveColumn { get; set; }
 
         public GvlColumnMapping()
@@ -36,28 +23,24 @@ namespace SwGvlSheetSync
             ValueColumn = "";
             UnitColumn = "";
             CommentColumn = "";
-            EvaluatesToColumn = "";
             ActiveColumn = "";
         }
     }
 
     /// <summary>
-    /// Representa o arquivo sidecar de vinculo salvo ao lado do .txt (ex: "Chassi.txt.gvl.json").
-    /// Esse arquivo e o elo entre 1 arquivo .txt operacional do SOLIDWORKS e 1 aba especifica de uma planilha.
-    ///
-    /// Por que salvar ao lado do .txt (e nao dentro do .SLDPRT)?
-    /// - Se 5 pecas compartilham o mesmo .txt geral, voce configura o vinculo uma unica vez.
-    /// - Ao abrir uma Montagem, o Add-in le EquationMgr.FilePath de cada peca e descobre instantaneamente
-    ///   quais .txt tem um .gvl.json correspondente, sem precisar modificar propriedades internas da peca.
+    /// Configuracao de vinculo salva diretamente dentro da Peca (.SLDPRT) ou Montagem (.SLDASM)
+    /// na propriedade personalizada "_GVL_Sync" — sem criar nenhum arquivo .json extra na pasta do projeto.
     /// </summary>
     public class GvlLinkConfig
     {
-        /// <summary>Versao do schema JSON para futuras migracoes.</summary>
+        /// <summary>Nome da propriedade personalizada salva dentro do documento SOLIDWORKS.</summary>
+        public const string CustomPropertyName = "_GVL_Sync";
+
         public int Version { get; set; }
 
         /// <summary>
         /// Caminho da planilha (.xlsx, .ods, .gsheet) ou URL do Google Sheets.
-        /// Sempre que possivel, e salvo de forma relativa a pasta do .txt para sobreviver a movimentacoes/Pack and Go.
+        /// Sempre que possivel, e salvo de forma relativa ao diretorio da peca/txt para manter portabilidade.
         /// </summary>
         public string SourcePath { get; set; }
 
@@ -70,9 +53,6 @@ namespace SwGvlSheetSync
         /// <summary>Codificacao do .txt de saida: "UTF8BOM" (padrao recomendado no SOLIDWORKS) ou "ANSI".</summary>
         public string EncodingMode { get; set; }
 
-        /// <summary>Timestamp ISO-8601 UTC da ultima sincronizacao bem-sucedida.</summary>
-        public string LastSyncUtc { get; set; }
-
         public GvlLinkConfig()
         {
             Version = 1;
@@ -80,58 +60,40 @@ namespace SwGvlSheetSync
             SheetName = "";
             Columns = new GvlColumnMapping();
             EncodingMode = "UTF8BOM";
-            LastSyncUtc = "";
         }
 
-        /// <summary>Retorna o caminho do arquivo de metadados associado a um .txt.</summary>
-        public static string GetSidecarPath(string txtPath)
+        /// <summary>Serializa a configuracao em JSON compacto para armazenamento na Custom Property do SOLIDWORKS.</summary>
+        public string ToJson()
         {
-            if (string.IsNullOrWhiteSpace(txtPath)) return "";
-            return txtPath + ".gvl.json";
+            var serializer = new JavaScriptSerializer();
+            return serializer.Serialize(this);
         }
 
-        /// <summary>Indica se um arquivo .txt possui vinculo de planilha configurado.</summary>
-        public static bool HasLinkForTxt(string txtPath)
+        /// <summary>Desserializa a configuracao lida da Custom Property do SOLIDWORKS, ou retorna null se invalida.</summary>
+        public static GvlLinkConfig FromJson(string json)
         {
-            string sidecar = GetSidecarPath(txtPath);
-            return !string.IsNullOrEmpty(sidecar) && File.Exists(sidecar);
-        }
-
-        /// <summary>Carrega o arquivo .txt.gvl.json correspondente, ou retorna null se nao existir.</summary>
-        public static GvlLinkConfig LoadForTxt(string txtPath)
-        {
-            string sidecar = GetSidecarPath(txtPath);
-            if (string.IsNullOrEmpty(sidecar) || !File.Exists(sidecar))
+            if (string.IsNullOrWhiteSpace(json)) return null;
+            try
+            {
+                var serializer = new JavaScriptSerializer();
+                var cfg = serializer.Deserialize<GvlLinkConfig>(json);
+                if (cfg == null || string.IsNullOrWhiteSpace(cfg.SourcePath))
+                    return null;
+                if (cfg.Columns == null)
+                    cfg.Columns = new GvlColumnMapping();
+                return cfg;
+            }
+            catch
+            {
                 return null;
-
-            string json = File.ReadAllText(sidecar, Encoding.UTF8);
-            var serializer = new JavaScriptSerializer();
-            var cfg = serializer.Deserialize<GvlLinkConfig>(json);
-            if (cfg != null && cfg.Columns == null)
-                cfg.Columns = new GvlColumnMapping();
-            return cfg;
-        }
-
-        /// <summary>Persiste a configuracao em JSON legivel (indentado) ao lado do .txt.</summary>
-        public void SaveForTxt(string txtPath)
-        {
-            string sidecar = GetSidecarPath(txtPath);
-            string dir = Path.GetDirectoryName(sidecar);
-            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                Directory.CreateDirectory(dir);
-
-            LastSyncUtc = DateTime.UtcNow.ToString("o");
-            var serializer = new JavaScriptSerializer();
-            string rawJson = serializer.Serialize(this);
-            string pretty = FormatSimpleJson(rawJson);
-            File.WriteAllText(sidecar, pretty, new UTF8Encoding(false));
+            }
         }
 
         /// <summary>
-        /// Resolve SourcePath para um caminho absoluto (ou URL intacta), usando a pasta do .txt como base
-        /// caso o caminho tenha sido gravado de forma relativa.
+        /// Resolve SourcePath para caminho absoluto (ou URL intacta), usando a pasta de referencia informada
+        /// (pasta da peca ou do .txt) quando salvo de forma relativa.
         /// </summary>
-        public string ResolveSourcePath(string txtPath)
+        public string ResolveSourcePath(string referenceFilePath)
         {
             if (string.IsNullOrWhiteSpace(SourcePath)) return "";
             string s = SourcePath.Trim();
@@ -144,7 +106,9 @@ namespace SwGvlSheetSync
             if (Path.IsPathRooted(s))
                 return s;
 
-            string baseDir = Path.GetDirectoryName(txtPath);
+            string baseDir = !string.IsNullOrWhiteSpace(referenceFilePath)
+                ? Path.GetDirectoryName(referenceFilePath)
+                : "";
             if (string.IsNullOrEmpty(baseDir))
                 return Path.GetFullPath(s);
 
@@ -152,10 +116,10 @@ namespace SwGvlSheetSync
         }
 
         /// <summary>
-        /// Converte o caminho da planilha em relativo a pasta do .txt quando ambos estao no mesmo disco
-        /// e a no maximo 3 niveis de distancia (mantem portabilidade de pastas de projeto).
+        /// Converte o caminho da planilha em relativo a pasta do arquivo de referencia (peca ou .txt)
+        /// quando ambos estao no mesmo disco e a no maximo 3 niveis de distancia.
         /// </summary>
-        public static string MakeRelativeIfPossible(string sourcePath, string txtPath)
+        public static string MakeRelativeIfPossible(string sourcePath, string referenceFilePath)
         {
             if (string.IsNullOrWhiteSpace(sourcePath)) return "";
             string s = sourcePath.Trim();
@@ -165,26 +129,28 @@ namespace SwGvlSheetSync
                 return s;
             }
 
+            if (string.IsNullOrWhiteSpace(referenceFilePath))
+                return Path.GetFullPath(s);
+
             try
             {
                 string fullSource = Path.GetFullPath(s);
-                string txtDir = Path.GetDirectoryName(Path.GetFullPath(txtPath));
-                if (string.IsNullOrEmpty(txtDir)) return fullSource;
+                string refDir = Path.GetDirectoryName(Path.GetFullPath(referenceFilePath));
+                if (string.IsNullOrEmpty(refDir)) return fullSource;
 
                 string rootSource = Path.GetPathRoot(fullSource);
-                string rootTxt = Path.GetPathRoot(txtDir);
-                if (!string.Equals(rootSource, rootTxt, StringComparison.OrdinalIgnoreCase))
+                string rootRef = Path.GetPathRoot(refDir);
+                if (!string.Equals(rootSource, rootRef, StringComparison.OrdinalIgnoreCase))
                     return fullSource;
 
-                if (!txtDir.EndsWith(Path.DirectorySeparatorChar.ToString()))
-                    txtDir += Path.DirectorySeparatorChar;
+                if (!refDir.EndsWith(Path.DirectorySeparatorChar.ToString()))
+                    refDir += Path.DirectorySeparatorChar;
 
-                Uri fromUri = new Uri(txtDir);
+                Uri fromUri = new Uri(refDir);
                 Uri toUri = new Uri(fullSource);
                 Uri relUri = fromUri.MakeRelativeUri(toUri);
                 string relPath = Uri.UnescapeDataString(relUri.ToString()).Replace('/', Path.DirectorySeparatorChar);
 
-                // Evita caminhos relativos excessivamente distantes (ex: discos ou arvores totalmente separados)
                 if (relPath.StartsWith(@"..\..\..\..\", StringComparison.Ordinal))
                     return fullSource;
 
@@ -195,80 +161,8 @@ namespace SwGvlSheetSync
                 return s;
             }
         }
-
-        /// <summary>
-        /// Formatador JSON simples (sem depender de Newtonsoft.Json) para deixar o .gvl.json legivel em editores de texto.
-        /// </summary>
-        private static string FormatSimpleJson(string json)
-        {
-            var sb = new StringBuilder();
-            bool inString = false;
-            bool escaped = false;
-            int indent = 0;
-
-            foreach (char ch in json)
-            {
-                if (inString)
-                {
-                    sb.Append(ch);
-                    if (escaped)
-                    {
-                        escaped = false;
-                    }
-                    else if (ch == '\\')
-                    {
-                        escaped = true;
-                    }
-                    else if (ch == '"')
-                    {
-                        inString = false;
-                    }
-                }
-                else
-                {
-                    switch (ch)
-                    {
-                        case '"':
-                            inString = true;
-                            sb.Append(ch);
-                            break;
-                        case '{':
-                        case '[':
-                            sb.Append(ch);
-                            sb.Append("\r\n");
-                            indent++;
-                            sb.Append(new string(' ', indent * 2));
-                            break;
-                        case '}':
-                        case ']':
-                            sb.Append("\r\n");
-                            indent = Math.Max(0, indent - 1);
-                            sb.Append(new string(' ', indent * 2));
-                            sb.Append(ch);
-                            break;
-                        case ',':
-                            sb.Append(ch);
-                            sb.Append("\r\n");
-                            sb.Append(new string(' ', indent * 2));
-                            break;
-                        case ':':
-                            sb.Append(": ");
-                            break;
-                        default:
-                            if (!char.IsWhiteSpace(ch))
-                                sb.Append(ch);
-                            break;
-                    }
-                }
-            }
-            return sb.ToString();
-        }
     }
 
-    /// <summary>
-    /// Resultado da inspecao de cabecalhos de uma aba: informa quais colunas foram detectadas
-    /// automaticamente e lista todos os cabecalhos reais encontrados para remapeamento na UI.
-    /// </summary>
     public class HeaderInspectionResult
     {
         public bool HeaderRowFound { get; set; }
@@ -279,7 +173,6 @@ namespace SwGvlSheetSync
         public string MatchedValueHeader { get; set; }
         public string MatchedUnitHeader { get; set; }
         public string MatchedCommentHeader { get; set; }
-        public string MatchedEvaluatesToHeader { get; set; }
         public string MatchedActiveHeader { get; set; }
 
         public bool FoundName { get { return !string.IsNullOrEmpty(MatchedNameHeader); } }
@@ -293,21 +186,16 @@ namespace SwGvlSheetSync
             MatchedValueHeader = "";
             MatchedUnitHeader = "";
             MatchedCommentHeader = "";
-            MatchedEvaluatesToHeader = "";
             MatchedActiveHeader = "";
         }
     }
 
-    /// <summary>
-    /// Resumo devolvido apos exportar uma aba de planilha para .txt.
-    /// </summary>
     public class ExportResult
     {
         public string TxtPath { get; set; }
         public string SheetName { get; set; }
         public string SourcePath { get; set; }
         public int VariableCount { get; set; }
-        public bool EvaluatesToWrittenToSheet { get; set; }
         public List<EvaluatedVariableRow> EvaluatedRows { get; set; }
         public List<string> Warnings { get; set; }
 

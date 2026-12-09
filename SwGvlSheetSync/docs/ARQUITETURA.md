@@ -17,20 +17,19 @@ flowchart LR
     end
 
     subgraph Addin ["Add-in COM 64-bit (SwGvlSheetSync.dll)"]
-        ADDIN["SwGvlAddin.cs\n(ISwAddin, CommandManager, Eventos)"]
-        UI["GvlTaskPaneControl.cs\n(Task Pane WinForms + Grade Evaluates to)"]
+        ADDIN["SwGvlAddin.cs\n(ISwAddin, 3 Botões CommandManager, Eventos)"]
+        UI["GvlTaskPaneControl.cs\n(Task Pane WinForms + SaveFileDialog + Evaluates to)"]
         SYNC["SolidWorksSyncService.cs\n(API SOLIDWORKS: EquationMgr, Montagem, Rebuild)"]
-        READER["SpreadsheetReader.cs\n(OpenXML / ODS / HTTP + Write-back)"]
+        READER["SpreadsheetReader.cs\n(OpenXML / ODS / HTTP + Export .txt)"]
         EVAL["SolidWorksExpressionEvaluator.cs\n(Parser Recursivo + Conversão Dimensional)"]
-        MODEL["GvlModels.cs\n(Sidecar .txt.gvl.json + Caminhos Relativos)"]
+        MODEL["GvlModels.cs\n(Config _GVL_Sync + Caminhos Relativos)"]
     end
 
-    subgraph Disco ["Arquivos Operacionais do Projeto CAD"]
-        TXT["Peca.txt\n(UTF-8 BOM + CRLF)"]
-        JSON["Peca.txt.gvl.json\n(Vínculo Planilha/Aba/Colunas)"]
+    subgraph Disco ["Arquivos na Pasta do Projeto CAD"]
+        TXT["Peca_GVL.txt\n(UTF-8 BOM + CRLF)"]
     end
 
-    SW["SOLIDWORKS 2025\n(Peças & Montagens)"]
+    SW["SOLIDWORKS 2025\n(.SLDPRT/.SLDASM com Custom Property _GVL_Sync)"]
 
     XLSX & ODS & GS --> READER
     READER <--> EVAL
@@ -39,7 +38,6 @@ flowchart LR
     SYNC --> READER
     SYNC <--> MODEL
     READER --> TXT
-    MODEL <--> JSON
     TXT --> SW
     SYNC <--> SW
 ```
@@ -51,42 +49,28 @@ flowchart LR
 | Arquivo | Responsabilidade | Quando mexer aqui |
 | --- | --- | --- |
 | [`src/SwGvlAddin.cs`](../src/SwGvlAddin.cs) | Entrada COM (`ISwAddin`), registro de chaves no Windows (`ComRegisterFunction`), criação do Task Pane (`DisplayWindowFromHandlex64`), botões do CommandManager e eventos de troca de documento (`ActiveModelDocChangeNotify`, `FileOpenPostNotify`). | Para adicionar novos botões na barra do SOLIDWORKS, alterar ícones, GUID ou eventos globais. |
-| [`src/GvlTaskPaneControl.cs`](../src/GvlTaskPaneControl.cs) | Interface WinForms do painel lateral: contexto do documento ativo, botões `Atualizar GVL`, `Nova .xlsx`, `Abrir`, seletores de aba e cabeçalho, grade `Evaluates to` e log. | Para mudar layout do painel, diálogos de confirmação, alertas visuais ou ações da UI. |
+| [`src/GvlTaskPaneControl.cs`](../src/GvlTaskPaneControl.cs) | Interface WinForms enxuta do painel lateral: contexto do documento ativo, criação de `Nova .xlsx`, carregamento automático de abas (1ª aba padrão), mapeamento de colunas, `SaveFileDialog` moderno para o `.txt` e grade somente leitura `Evaluates to`. | Para mudar layout do painel, diálogos de confirmação, alertas visuais ou ações da UI. |
 | [`src/SolidWorksSyncService.cs`](../src/SolidWorksSyncService.cs) | Toda comunicação com a API do SOLIDWORKS (`IModelDoc2`, `IAssemblyDoc`, `IComponent2`, `IEquationMgr`): leitura de unidades do documento, vinculação automática, varredura deduplicada de montagens, resolução de componentes *Lightweight* e ordem de Rebuild. | Para mudar comportamento de varredura de montagens, suporte a configurações ou propriedades customizadas do SW. |
-| [`src/SpreadsheetReader.cs`](../src/SpreadsheetReader.cs) | Leitura sem bloqueio (`FileShare.ReadWrite`) de `.xlsx` (OpenXML), `.ods` (OpenDocument) e `.gsheet`/URL; detecção normalizada de cabeçalhos; formatação de linhas do `.txt`; criação de `.xlsx` mínima (`CreateMinimalXlsx`); write-back seguro da coluna `Evaluates to`. | Para adicionar novos apelidos padrão de colunas, suportar novos formatos (ex: `.csv`) ou ajustar regras de formatação do `.txt`. |
+| [`src/SpreadsheetReader.cs`](../src/SpreadsheetReader.cs) | Leitura sem bloqueio (`FileShare.ReadWrite`) de `.xlsx` (OpenXML), `.ods` (OpenDocument) e `.gsheet`/URL; detecção normalizada de cabeçalhos; formatação de linhas do `.txt`; criação de `.xlsx` limpa de 3 colunas (`CreateMinimalXlsx`). | Para adicionar novos apelidos padrão de colunas, suportar novos formatos (ex: `.csv`) ou ajustar regras de formatação do `.txt`. |
 | [`src/SolidWorksExpressionEvaluator.cs`](../src/SolidWorksExpressionEvaluator.cs) | Tokenizer e parser descendente recursivo com rastreamento dimensional (`LengthPower`, `AnglePower`) para avaliar equações do SOLIDWORKS e converter unidades (`mm`, `cm`, `m`, `um`, `in`, `ft`, `deg`, `rad`). | Para adicionar novas funções matemáticas (ex: `log`, `exp`, `ceil`) ou novas unidades físicas. |
-| [`src/GvlModels.cs`](../src/GvlModels.cs) | DTOs e persistência do sidecar `.txt.gvl.json` usando `JavaScriptSerializer` nativo + conversão inteligente para caminhos relativos (`MakeRelativeIfPossible`). | Para adicionar novos campos persistidos no `.gvl.json`. |
+| [`src/GvlModels.cs`](../src/GvlModels.cs) | DTOs e serialização JSON do vínculo `_GVL_Sync` armazenado na Custom Property do SOLIDWORKS + conversão inteligente para caminhos relativos (`MakeRelativeIfPossible`). | Para adicionar novos campos persistidos no vínculo `_GVL_Sync`. |
 | [`src/AssemblyInfo.cs`](../src/AssemblyInfo.cs) | Versão, título e `[ComVisible(false)]` no nível do assembly (expondo apenas `SwGvlAddin`). | Ao incrementar versão de release. |
 
 ---
 
-## Fluxo de dados e formato do vínculo (`.txt.gvl.json`)
+## Fluxo de dados e armazenamento do vínculo (`_GVL_Sync`)
 
-Cada arquivo `.txt` vinculado pelo Add-in recebe um arquivo sidecar no mesmo diretório com o sufixo `.gvl.json` (por exemplo: `Chassi_Base.txt` → `Chassi_Base.txt.gvl.json`):
+O vínculo entre a peça/montagem e sua aba de planilha fica armazenado **diretamente dentro do arquivo `.SLDPRT` / `.SLDASM`** na Custom Property **`_GVL_Sync`** (`ICustomPropertyManager` da configuração vazia `""`), em JSON compacto:
 
 ```json
-{
-  "Version": 1,
-  "SourcePath": "..\\Parametros_Projeto.xlsx",
-  "SheetName": "Chassi_Base",
-  "Columns": {
-    "NameColumn": "Variável",
-    "ValueColumn": "Valor / Equação",
-    "UnitColumn": "",
-    "CommentColumn": "Comentário",
-    "EvaluatesToColumn": "",
-    "ActiveColumn": ""
-  },
-  "EncodingMode": "UTF8BOM",
-  "LastSyncUtc": "2026-12-09T19:30:00.0000000Z"
-}
+{"Version":1,"SourcePath":"Base_Planilha.xlsx","SheetName":"Base","Columns":{"NameColumn":"Variável","ValueColumn":"Valor / Equação","UnitColumn":"","CommentColumn":"Comentário","ActiveColumn":""},"EncodingMode":"UTF8BOM"}
 ```
 
-### Por que guardar o vínculo ao lado do `.txt`?
+### Vantagens de guardar dentro do `.SLDPRT` / `.SLDASM`
 
-1. **Compartilhamento natural**: se 8 peças diferentes em uma montagem apontam para o mesmo `Geral.txt`, o vínculo existe uma única vez.
-2. **Descoberta rápida em montagens**: o `SolidWorksSyncService.ScanActiveAssembly()` apenas lê `IEquationMgr.FilePath` de cada peça única da montagem, agrupa todas pelo caminho completo do `.txt`, atualiza cada `.txt` **uma só vez** e então dispara `UpdateValuesFromExternalEquationFile()` + `EvaluateAll()` em todos os componentes que o consomem.
-3. **Portabilidade**: se a planilha estiver no mesmo disco e a até 3 níveis acima da pasta do `.txt`, `SourcePath` é salvo como caminho relativo. Ao copiar a pasta do projeto para outro PC ou usar *Pack and Go*, o vínculo continua funcionando.
+1. **Zero poluição na pasta do projeto**: não cria arquivos `.json` extras nem caches escondidos no sistema — na pasta ficam apenas a peça (`Base.SLDPRT`), o GVL (`Base_GVL.txt`) e a planilha (`Base_Planilha.xlsx`).
+2. **Descoberta direta em montagens**: `SolidWorksSyncService.ScanActiveAssembly()` lê `IEquationMgr.FilePath` e `_GVL_Sync` de cada peça única da montagem, agrupa componentes que compartilham o mesmo `.txt` para atualizá-lo **uma única vez** e propaga o recarregamento para todas as peças.
+3. **Portabilidade total**: o vínculo viaja embutido no próprio `.SLDPRT`/`.SLDASM` com caminho relativo (`SourcePath`), funcionando normalmente ao mover a pasta do projeto ou usar *Pack and Go*.
 
 ---
 
@@ -99,10 +83,7 @@ new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)
 ```
 e copiado imediatamente para um `MemoryStream`, liberando o handle do disco em poucos milissegundos (com até 6 retentativas caso o editor esteja no meio de um `Ctrl + S`). **Nunca** use `ZipFile.OpenRead(path)` diretamente, pois ele abre com `FileShare.Read` e falha quando o ONLYOFFICE está com o arquivo aberto.
 
-### 2. Write-back seguro do `Evaluates to`
-Em `TryWriteEvaluatesToInXlsx()`, a `.xlsx` só é modificada se puder ser aberta com `FileShare.None`. Se ONLYOFFICE/Excel estiver aberto, o método captura a `IOException` e retorna `false` silenciosamente sem interromper a exportação do `.txt` nem o Rebuild do SOLIDWORKS. Além disso, as células gravadas usam `t="inlineStr"` preservando o atributo `s` (estilo) para **nunca corromper `xl/sharedStrings.xml`** nem fórmulas de outras colunas.
-
-### 3. Requisitos estritos do `.txt` no SOLIDWORKS Equations
+### 2. Requisitos estritos do `.txt` no SOLIDWORKS Equations
 - **Codificação**: `new UTF8Encoding(true)` (**UTF-8 com BOM**). UTF-8 *sem* BOM causa erros de sintaxe ou corrupção de acentos em versões do SOLIDWORKS.
 - **Quebras de linha**: `\r\n` (CRLF), **sem** linha em branco no final do arquivo.
 - **Comentários**: apóstrofo simples (`'`), sem quebras de linha internas.

@@ -12,13 +12,12 @@ namespace SwGvlSheetSync
     /// <summary>
     /// Classe principal do Add-in COM nativo para SOLIDWORKS 2025 (implementa ISwAddin).
     ///
-    /// Ciclo de vida no SOLIDWORKS:
-    /// 1. Registro COM: RegAsm.exe /codebase executa RegisterFunction() criando as chaves de registro
-    ///    em HKLM\SOFTWARE\SolidWorks\Addins\{GUID} e HKCU\Software\SolidWorks\AddInsStartup\{GUID}.
-    /// 2. Inicializacao: SOLIDWORKS instancia esta classe via COM e chama ConnectToSW(ThisSW, Cookie).
-    /// 3. UI criada: Task Pane lateral ("GVL Planilha") + Aba/Toolbar no CommandManager ("GVL Planilha").
-    /// 4. Eventos: escuta troca de documento ativo para atualizar o painel automaticamente.
-    /// 5. Encerramento: DisconnectFromSW() libera eventos, CommandGroup e Task Pane com seguranca.
+    /// Interface registrada no SOLIDWORKS:
+    /// - CommandManager / Menu "GVL Planilha" com 3 botoes principais:
+    ///   1. Atualizar GVL  (atualiza .txt vinculado de peca/montagem, ou cria+vincula via SaveFileDialog)
+    ///   2. Configurar GVL (abre o painel lateral Task Pane)
+    ///   3. Abrir Planilha (abre a planilha vinculada direto no ONLYOFFICE / Excel / Navegador)
+    /// - Task Pane lateral ("GVL Planilha") hospedado via DisplayWindowFromHandlex64.
     /// </summary>
     [Guid("7F3D9B2A-4C61-4E8B-9A15-2D8F6E01C450")]
     [ComVisible(true)]
@@ -27,10 +26,10 @@ namespace SwGvlSheetSync
         private const string AddinTitle = "GVL Planilha Sync";
         private const string AddinDescription = "Sincroniza variaveis globais (GVL) entre planilhas (.xlsx/.ods/.gsheet) e arquivos .txt do SOLIDWORKS";
 
-        // IDs unicos do CommandManager (nao altere se quiser manter atalhos salvos pelo usuario)
         private const int MainCmdGroupId = 19450;
         private const int CmdIdUpdate = 19451;
-        private const int CmdIdOpenPane = 19452;
+        private const int CmdIdConfigure = 19452;
+        private const int CmdIdOpenSheet = 19453;
 
         private ISldWorks _swApp;
         private SldWorks _swAppEvents;
@@ -39,7 +38,6 @@ namespace SwGvlSheetSync
         private ITaskpaneView _taskpaneView;
         private GvlTaskPaneControl _taskpaneControl;
 
-        /// <summary>Chamado automaticamente pelo SOLIDWORKS ao carregar o Add-in.</summary>
         public bool ConnectToSW(object ThisSW, int Cookie)
         {
             try
@@ -47,7 +45,6 @@ namespace SwGvlSheetSync
                 _swApp = (ISldWorks)ThisSW;
                 _addinCookie = Cookie;
 
-                // Informa ao SOLIDWORKS que os callbacks de botoes (CmdUpdateGvl, CmdOpenTaskPane, etc.) estao nesta instancia
                 _swApp.SetAddinCallbackInfo2(0, this, _addinCookie);
                 _cmdMgr = _swApp.GetCommandManager(_addinCookie);
 
@@ -72,7 +69,6 @@ namespace SwGvlSheetSync
             }
         }
 
-        /// <summary>Chamado pelo SOLIDWORKS ao desmarcar o Add-in ou fechar o aplicativo.</summary>
         public bool DisconnectFromSW()
         {
             try
@@ -115,7 +111,6 @@ namespace SwGvlSheetSync
             return File.Exists(full) ? full : "";
         }
 
-        /// <summary>Cria o painel lateral (Task Pane) com icones multi-DPI e hospeda o controle WinForms via HWND 64-bit.</summary>
         private void CreateTaskPane()
         {
             string[] tpIcons = new[]
@@ -145,7 +140,6 @@ namespace SwGvlSheetSync
             _taskpaneControl.AttachSolidWorks(_swApp);
         }
 
-        /// <summary>Registra o menu, toolbar e aba "GVL Planilha" no CommandManager para Pecas e Montagens.</summary>
         private void CreateCommandManagerUi()
         {
             if (_cmdMgr == null) return;
@@ -160,6 +154,7 @@ namespace SwGvlSheetSync
                 true,
                 ref cmdGroupErr);
 
+            // Faixa de 3 icones: [0] Atualizar GVL, [1] Configurar GVL, [2] Abrir Planilha
             string[] iconList = new[]
             {
                 GetAssetPath("toolbar_20.png"),
@@ -193,7 +188,7 @@ namespace SwGvlSheetSync
             int idxUpdate = cmdGroup.AddCommandItem2(
                 "Atualizar GVL",
                 -1,
-                "Atualiza os arquivos .txt vinculados de uma peca ou de todas as pecas da montagem",
+                "Atualiza o arquivo .txt da peca (ou de toda a montagem) a partir da planilha vinculada",
                 "Atualizar GVL",
                 0,
                 "CmdUpdateGvl",
@@ -201,22 +196,32 @@ namespace SwGvlSheetSync
                 CmdIdUpdate,
                 menuToolbarOption);
 
-            int idxPane = cmdGroup.AddCommandItem2(
-                "Configurar Planilha",
+            int idxConfig = cmdGroup.AddCommandItem2(
+                "Configurar GVL",
                 -1,
-                "Abre o painel lateral GVL Planilha para vincular ou trocar planilha/aba",
+                "Abre o painel lateral para vincular, criar ou trocar planilha, aba e colunas",
                 "Configurar GVL",
                 1,
                 "CmdOpenTaskPane",
                 "",
-                CmdIdOpenPane,
+                CmdIdConfigure,
+                menuToolbarOption);
+
+            int idxOpenSheet = cmdGroup.AddCommandItem2(
+                "Abrir Planilha",
+                -1,
+                "Abre a planilha vinculada a esta peca ou montagem no seu editor padrao",
+                "Abrir Planilha",
+                2,
+                "CmdOpenSpreadsheet",
+                "EnableWhenModelOpen",
+                CmdIdOpenSheet,
                 menuToolbarOption);
 
             cmdGroup.HasToolbar = true;
             cmdGroup.HasMenu = true;
             cmdGroup.Activate();
 
-            // Recria a aba de forma limpa para evitar botoes duplicados entre reinicializacoes
             int[] docTypes = new[] { (int)swDocumentTypes_e.swDocPART, (int)swDocumentTypes_e.swDocASSEMBLY };
             foreach (int dt in docTypes)
             {
@@ -230,9 +235,15 @@ namespace SwGvlSheetSync
                 if (tab != null)
                 {
                     ICommandTabBox box = tab.AddCommandTabBox();
-                    int[] cmdIDs = new[] { cmdGroup.get_CommandID(idxUpdate), cmdGroup.get_CommandID(idxPane) };
+                    int[] cmdIDs = new[]
+                    {
+                        cmdGroup.get_CommandID(idxUpdate),
+                        cmdGroup.get_CommandID(idxConfig),
+                        cmdGroup.get_CommandID(idxOpenSheet)
+                    };
                     int[] textTypes = new[]
                     {
+                        (int)swCommandTabButtonTextDisplay_e.swCommandTabButton_TextBelow,
                         (int)swCommandTabButtonTextDisplay_e.swCommandTabButton_TextBelow,
                         (int)swCommandTabButtonTextDisplay_e.swCommandTabButton_TextBelow
                     };
@@ -283,17 +294,14 @@ namespace SwGvlSheetSync
             return 0;
         }
 
-        // --- Callbacks publicos invocados diretamente pelos botoes do CommandManager / Menu ---
+        // --- Callbacks dos 3 botoes principais ---
 
         public void CmdUpdateGvl()
         {
             try
             {
                 if (_taskpaneControl != null)
-                {
-                    _taskpaneControl.RefreshFromActiveDocument();
-                    _taskpaneControl.ExecuteSyncNow();
-                }
+                    _taskpaneControl.ExecutePrimaryUpdate(ShowTaskPaneSafe);
             }
             catch { }
         }
@@ -302,15 +310,33 @@ namespace SwGvlSheetSync
         {
             try
             {
-                if (_taskpaneView != null)
-                    _taskpaneView.ShowView();
+                ShowTaskPaneSafe();
                 if (_taskpaneControl != null)
                     _taskpaneControl.RefreshFromActiveDocument();
             }
             catch { }
         }
 
-        /// <summary>Habilita o botao "Atualizar GVL" apenas quando ha uma Peca ou Montagem aberta.</summary>
+        public void CmdOpenSpreadsheet()
+        {
+            try
+            {
+                if (_taskpaneControl != null)
+                    _taskpaneControl.ExecuteOpenLinkedSpreadsheet(ShowTaskPaneSafe);
+            }
+            catch { }
+        }
+
+        private void ShowTaskPaneSafe()
+        {
+            try
+            {
+                if (_taskpaneView != null)
+                    _taskpaneView.ShowView();
+            }
+            catch { }
+        }
+
         public int EnableWhenModelOpen()
         {
             try
@@ -326,7 +352,7 @@ namespace SwGvlSheetSync
             }
         }
 
-        // --- Registro COM executado automaticamente pelo RegAsm.exe /codebase ---
+        // --- Registro COM automatico via RegAsm.exe /codebase ---
 
         [ComRegisterFunction]
         public static void RegisterFunction(Type t)

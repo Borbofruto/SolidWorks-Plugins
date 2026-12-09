@@ -79,11 +79,6 @@ namespace SwGvlSheetSync
             "comentario", "comentarios", "comment", "comments", "comentario sw", "descricao", "obs", "observacao", "observacoes"
         };
 
-        private static readonly string[] DefaultEvaluatesToAliases = new[]
-        {
-            "evaluates to", "avalia para", "avaliado", "avaliacao", "resultado"
-        };
-
         private static readonly string[] DefaultActiveAliases = new[]
         {
             "ativo", "exportar", "usar", "habilitado", "incluir"
@@ -134,9 +129,9 @@ namespace SwGvlSheetSync
         }
 
         /// <summary>
-        /// Cria uma planilha .xlsx minimalista no padrao nativo do SOLIDWORKS Equations:
-        /// Variavel | Valor / Equacao | Evaluates to (visualmente somente leitura) | Comentario.
-        /// Sem travar a planilha com protecao, permitindo adicionar quantas colunas extras o usuario quiser.
+        /// Cria uma planilha .xlsx minimalista e limpa com as 3 colunas essenciais:
+        /// Variavel | Valor / Equacao | Comentario.
+        /// Sem formatacao pesada nem protecoes, permitindo adicionar colunas livremente em qualquer editor.
         /// </summary>
         public static void CreateMinimalXlsx(string filePath, string initialSheetName)
         {
@@ -183,29 +178,15 @@ namespace SwGvlSheetSync
                 "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>" +
                 "</Relationships>";
 
-            // s=0: padrao | s=1: cabecalho negrito | s=2: cabecalho Evaluates to | s=3: celula Evaluates to (fundo cinza suave)
+            // Apenas fonte padrao + negrito simples no cabecalho (zero cores ou travas)
             string stylesXml =
                 "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
                 "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">" +
-                "<fonts count=\"4\">" +
-                "<font><sz val=\"11\"/><name val=\"Calibri\"/></font>" +
-                "<font><b/><sz val=\"11\"/><name val=\"Calibri\"/></font>" +
-                "<font><b/><sz val=\"11\"/><color rgb=\"FF475569\"/><name val=\"Calibri\"/></font>" +
-                "<font><sz val=\"10.5\"/><color rgb=\"FF475569\"/><name val=\"Consolas\"/></font>" +
-                "</fonts>" +
-                "<fills count=\"3\">" +
-                "<fill><patternFill patternType=\"none\"/></fill>" +
-                "<fill><patternFill patternType=\"gray125\"/></fill>" +
-                "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFF1F5F9\"/></patternFill></fill>" +
-                "</fills>" +
+                "<fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font><font><b/><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts>" +
+                "<fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills>" +
                 "<borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>" +
                 "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>" +
-                "<cellXfs count=\"4\">" +
-                "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>" +
-                "<xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyFont=\"1\"/>" +
-                "<xf numFmtId=\"0\" fontId=\"2\" fillId=\"2\" borderId=\"0\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\"/>" +
-                "<xf numFmtId=\"0\" fontId=\"3\" fillId=\"2\" borderId=\"0\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\"/>" +
-                "</cellXfs>" +
+                "<cellXfs count=\"2\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/><xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"0\" xfId=\"0\" applyFont=\"1\"/></cellXfs>" +
                 "</styleSheet>";
 
             string sheet1Xml =
@@ -214,14 +195,12 @@ namespace SwGvlSheetSync
                 "<cols>" +
                 "<col min=\"1\" max=\"1\" width=\"24\" customWidth=\"1\"/>" +
                 "<col min=\"2\" max=\"2\" width=\"30\" customWidth=\"1\"/>" +
-                "<col min=\"3\" max=\"3\" width=\"18\" style=\"3\" customWidth=\"1\"/>" +
-                "<col min=\"4\" max=\"4\" width=\"34\" customWidth=\"1\"/>" +
+                "<col min=\"3\" max=\"3\" width=\"36\" customWidth=\"1\"/>" +
                 "</cols>" +
                 "<sheetData><row r=\"1\">" +
                 "<c r=\"A1\" s=\"1\" t=\"inlineStr\"><is><t>Vari\u00E1vel</t></is></c>" +
                 "<c r=\"B1\" s=\"1\" t=\"inlineStr\"><is><t>Valor / Equa\u00E7\u00E3o</t></is></c>" +
-                "<c r=\"C1\" s=\"2\" t=\"inlineStr\"><is><t>Evaluates to</t></is></c>" +
-                "<c r=\"D1\" s=\"1\" t=\"inlineStr\"><is><t>Coment\u00E1rio</t></is></c>" +
+                "<c r=\"C1\" s=\"1\" t=\"inlineStr\"><is><t>Coment\u00E1rio</t></is></c>" +
                 "</row></sheetData></worksheet>";
 
             string dir = Path.GetDirectoryName(filePath);
@@ -339,33 +318,12 @@ namespace SwGvlSheetSync
 
             File.WriteAllText(outputTxtPath, content, enc);
 
-            // Write-back opcional e seguro da coluna 'Evaluates to' na .xlsx local quando nao estiver travada
-            bool wroteEvalToSheet = false;
-            if (!string.IsNullOrEmpty(inspection.MatchedEvaluatesToHeader) &&
-                evalRows.Count > 0 &&
-                !sourcePathOrUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
-                !sourcePathOrUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(Path.GetExtension(sourcePathOrUrl), ".xlsx", StringComparison.OrdinalIgnoreCase))
-            {
-                SheetRowData headerRow = rows.First(r => r.RowNumber == inspection.HeaderRowNumber);
-                int evalColIdx = FindColumnIndex(headerRow, inspection.MatchedEvaluatesToHeader);
-                if (evalColIdx >= 0)
-                {
-                    var rowValues = new Dictionary<int, string>();
-                    foreach (var er in evalRows)
-                        rowValues[er.RowNumber] = er.EvaluatesTo ?? "";
-
-                    wroteEvalToSheet = TryWriteEvaluatesToInXlsx(sourcePathOrUrl, sheetName, evalColIdx, rowValues);
-                }
-            }
-
             return new ExportResult
             {
                 TxtPath = outputTxtPath,
                 SheetName = sheetName,
                 SourcePath = sourcePathOrUrl,
                 VariableCount = lines.Count,
-                EvaluatesToWrittenToSheet = wroteEvalToSheet,
                 EvaluatedRows = evalRows,
                 Warnings = warnings
             };
@@ -443,153 +401,6 @@ namespace SwGvlSheetSync
             SolidWorksExpressionEvaluator.EvaluateAll(evalRows, targetUnit);
         }
 
-        private static string IndexToColLetters(int colIndex0Based)
-        {
-            int n = colIndex0Based + 1;
-            string res = "";
-            while (n > 0)
-            {
-                int rem = (n - 1) % 26;
-                res = (char)('A' + rem) + res;
-                n = (n - 1) / 26;
-            }
-            return res;
-        }
-
-        /// <summary>
-        /// Atualiza apenas as celulas da coluna 'Evaluates to' no XML da aba dentro da .xlsx,
-        /// preservando intactas todas as demais abas, colunas, formulas e formatacoes do usuario.
-        /// Se o arquivo estiver aberto/bloqueado por ONLYOFFICE ou Excel, retorna false silenciosamente.
-        /// </summary>
-        private static bool TryWriteEvaluatesToInXlsx(
-            string xlsxPath,
-            string sheetName,
-            int evalColIdx,
-            Dictionary<int, string> rowValues)
-        {
-            try
-            {
-                using (var fs = new FileStream(xlsxPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
-                using (var zip = new ZipArchive(fs, ZipArchiveMode.Update, false))
-                {
-                    var wbDoc = LoadXmlFromZip(zip, "xl/workbook.xml");
-                    var relsDoc = LoadXmlFromZip(zip, "xl/_rels/workbook.xml.rels");
-                    if (wbDoc == null || relsDoc == null) return false;
-
-                    var relMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                    foreach (XmlNode node in relsDoc.DocumentElement.ChildNodes)
-                    {
-                        var el = node as XmlElement;
-                        if (el == null || el.LocalName != "Relationship") continue;
-                        string target = el.GetAttribute("Target").Replace('\\', '/');
-                        if (target.StartsWith("/")) target = target.TrimStart('/');
-                        else if (!target.StartsWith("xl/", StringComparison.OrdinalIgnoreCase)) target = "xl/" + target;
-                        relMap[el.GetAttribute("Id")] = target;
-                    }
-
-                    var wbNs = new XmlNamespaceManager(wbDoc.NameTable);
-                    wbNs.AddNamespace("d", wbDoc.DocumentElement.NamespaceURI);
-                    wbNs.AddNamespace("r", "http://schemas.openxmlformats.org/officeDocument/2006/relationships");
-
-                    string targetSheetPath = null;
-                    string targetNorm = NormalizeText(sheetName);
-                    var sheetNodes = wbDoc.SelectNodes("//d:sheets/d:sheet", wbNs);
-                    if (sheetNodes != null)
-                    {
-                        foreach (XmlElement sh in sheetNodes)
-                        {
-                            string nm = sh.GetAttribute("name");
-                            if (string.Equals(nm, sheetName, StringComparison.OrdinalIgnoreCase) || NormalizeText(nm) == targetNorm)
-                            {
-                                string rId = sh.GetAttribute("id", "http://schemas.openxmlformats.org/officeDocument/2006/relationships");
-                                relMap.TryGetValue(rId, out targetSheetPath);
-                                break;
-                            }
-                        }
-                    }
-
-                    if (string.IsNullOrEmpty(targetSheetPath)) return false;
-
-                    var sheetDoc = LoadXmlFromZip(zip, targetSheetPath);
-                    if (sheetDoc == null || sheetDoc.DocumentElement == null) return false;
-
-                    string mainNs = sheetDoc.DocumentElement.NamespaceURI;
-                    var shNs = new XmlNamespaceManager(sheetDoc.NameTable);
-                    shNs.AddNamespace("d", mainNs);
-
-                    string evalColLet = IndexToColLetters(evalColIdx);
-                    var rowNodes = sheetDoc.SelectNodes("//d:sheetData/d:row", shNs);
-                    if (rowNodes == null) return false;
-
-                    foreach (XmlElement rowEl in rowNodes)
-                    {
-                        int rNum;
-                        if (!int.TryParse(rowEl.GetAttribute("r"), out rNum)) continue;
-                        string evalText;
-                        if (!rowValues.TryGetValue(rNum, out evalText)) continue;
-
-                        string cellRef = evalColLet + rNum;
-                        XmlElement existingCell = null;
-                        XmlElement insertBeforeCell = null;
-
-                        foreach (XmlNode child in rowEl.ChildNodes)
-                        {
-                            var cEl = child as XmlElement;
-                            if (cEl == null || cEl.LocalName != "c") continue;
-                            int idx = ColRefToIndex(cEl.GetAttribute("r"));
-                            if (idx == evalColIdx)
-                            {
-                                existingCell = cEl;
-                                break;
-                            }
-                            if (idx > evalColIdx && insertBeforeCell == null)
-                                insertBeforeCell = cEl;
-                        }
-
-                        if (existingCell == null)
-                        {
-                            existingCell = sheetDoc.CreateElement("c", mainNs);
-                            existingCell.SetAttribute("r", cellRef);
-                            if (insertBeforeCell != null)
-                                rowEl.InsertBefore(existingCell, insertBeforeCell);
-                            else
-                                rowEl.AppendChild(existingCell);
-                        }
-
-                        // Preserva o estilo 's' da celula e grava o resultado como inlineStr (sem alterar sharedStrings.xml)
-                        string prevStyle = existingCell.GetAttribute("s");
-                        existingCell.RemoveAllAttributes();
-                        existingCell.SetAttribute("r", cellRef);
-                        if (!string.IsNullOrEmpty(prevStyle))
-                            existingCell.SetAttribute("s", prevStyle);
-                        existingCell.SetAttribute("t", "inlineStr");
-                        existingCell.RemoveAll();
-                        XmlElement isEl = sheetDoc.CreateElement("is", mainNs);
-                        XmlElement tEl = sheetDoc.CreateElement("t", mainNs);
-                        tEl.InnerText = evalText ?? "";
-                        isEl.AppendChild(tEl);
-                        existingCell.AppendChild(isEl);
-                    }
-
-                    ZipArchiveEntry oldEntry = zip.Entries.FirstOrDefault(
-                        e => string.Equals(e.FullName.Replace('\\', '/'), targetSheetPath, StringComparison.OrdinalIgnoreCase));
-                    if (oldEntry != null) oldEntry.Delete();
-
-                    ZipArchiveEntry newEntry = zip.CreateEntry(targetSheetPath, CompressionLevel.Optimal);
-                    using (var outStream = newEntry.Open())
-                    using (var sw = new StreamWriter(outStream, new UTF8Encoding(false)))
-                    {
-                        sheetDoc.Save(sw);
-                    }
-                }
-                return true;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
         private static string GetCell(SheetRowData row, int colIdx)
         {
             if (colIdx < 0) return "";
@@ -623,7 +434,6 @@ namespace SwGvlSheetSync
             string prefVal = preferred != null ? NormalizeText(preferred.ValueColumn) : "";
             string prefUnit = preferred != null ? NormalizeText(preferred.UnitColumn) : "";
             string prefComment = preferred != null ? NormalizeText(preferred.CommentColumn) : "";
-            string prefEval = preferred != null ? NormalizeText(preferred.EvaluatesToColumn) : "";
             string prefActive = preferred != null ? NormalizeText(preferred.ActiveColumn) : "";
 
             int scanLimit = Math.Min(rows.Count, 50);
@@ -703,7 +513,6 @@ namespace SwGvlSheetSync
                     result.AvailableHeaders.Add(raw);
             }
 
-            result.MatchedEvaluatesToHeader = ResolveHeader(orderedCells, prefEval, DefaultEvaluatesToAliases, false);
             result.MatchedNameHeader = ResolveHeader(orderedCells, prefName, DefaultNameAliases, true);
             result.MatchedValueHeader = ResolveHeader(orderedCells, prefVal, DefaultValueAliases, true);
             result.MatchedCommentHeader = ResolveHeader(orderedCells, prefComment, DefaultCommentAliases, false);

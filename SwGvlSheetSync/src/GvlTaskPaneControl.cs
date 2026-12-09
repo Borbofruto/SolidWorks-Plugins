@@ -4,72 +4,71 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Windows.Forms;
 using SolidWorks.Interop.sldworks;
 
 namespace SwGvlSheetSync
 {
     /// <summary>
-    /// Painel lateral WinForms hospedado no Task Pane do SOLIDWORKS 2025 via DisplayWindowFromHandlex64.
-    /// Organizado em 5 blocos:
-    /// 1. Card de contexto do documento ativo (Peca ou Montagem + vinculo atual)
-    /// 2. Acoes rapidas (Atualizar GVL da Peca ou Montagem inteira + Listar pecas vinculadas)
-    /// 3. Configuracao de vinculo (Planilha, Nova .xlsx, Abrir, Aba, Mapeamento dos 3 cabecalhos e pasta .txt)
-    /// 4. Grade somente leitura 'Evaluates to' com conversao automatica de unidades em tempo real
-    /// 5. Log de sincronizacao
+    /// Painel lateral WinForms hospedado no Task Pane do SOLIDWORKS 2025.
+    /// Focado exclusivamente em configuracao e previa:
+    /// - As acoes principais (Atualizar GVL, Configurar GVL, Abrir Planilha) ficam na barra do CommandManager.
+    /// - O carregamento de abas ocorre automaticamente ao selecionar, criar ou editar o caminho da planilha
+    ///   (selecionando a primeira aba por padrao).
+    /// - A selecao do arquivo GVL (.txt) usa o SaveFileDialog padrao moderno do Windows.
     /// </summary>
     public class GvlTaskPaneControl : UserControl
     {
         private ISldWorks _swApp;
         private bool _isLoadingUi;
+        private string _lastLoadedSource;
 
-        // Bloco 1: Cabecalho do documento ativo
+        // Card de contexto do documento ativo
         private Label _lblDocBadge;
         private Label _lblDocName;
         private Label _lblCurrentTxt;
         private Label _lblCurrentLinkStatus;
+        private Label _lblStatusLine;
 
-        // Bloco 2: Acoes rapidas
-        private Button _btnUpdateNow;
-        private Button _btnScanAssembly;
+        // Opcoes exclusivas de Montagem
+        private Panel _pnlAssemblyOptions;
         private CheckBox _chkResolveLightweight;
+        private Button _btnScanAssembly;
 
-        // Bloco 3: Configuracao / Troca de planilha e aba
+        // Configuracao de vinculo (Planilha -> Aba -> Colunas -> Arquivo .txt)
         private TextBox _txtSourcePath;
         private Button _btnBrowseSource;
         private Button _btnCreateXlsx;
-        private Button _btnOpenSource;
-        private Button _btnLoadSheets;
         private ComboBox _cmbSheets;
 
-        // Mapeamento das 3 colunas principais (sem coluna separada de unidade)
         private Label _lblHeaderAlert;
         private ComboBox _cmbColName;
         private ComboBox _cmbColValue;
         private ComboBox _cmbColComment;
 
-        // Destino TXT
-        private TextBox _txtOutputFolder;
-        private Button _btnBrowseFolder;
-        private TextBox _txtOutputFileName;
+        private TextBox _txtOutputTxtPath;
+        private Button _btnBrowseTxtSave;
         private Button _btnSaveAndLink;
 
-        // Bloco 4: Previa Evaluates to (somente leitura)
+        // Previa somente leitura (Evaluates to calculado na unidade do documento)
         private DataGridView _gridEval;
-
-        // Bloco 5: Log
-        private TextBox _txtLog;
 
         public GvlTaskPaneControl()
         {
+            _lastLoadedSource = "";
             InitializeLayout();
         }
 
-        /// <summary>Recebe a instancia ativa do SOLIDWORKS e carrega imediatamente o estado do documento aberto.</summary>
         public void AttachSolidWorks(ISldWorks swApp)
         {
             _swApp = swApp;
             RefreshFromActiveDocument();
+        }
+
+        public bool ResolveLightweightEnabled
+        {
+            get { return _chkResolveLightweight != null && _chkResolveLightweight.Checked; }
         }
 
         private void InitializeLayout()
@@ -89,7 +88,7 @@ namespace SwGvlSheetSync
             };
             mainLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
-            // --- 1. Card Documento Ativo ---
+            // --- 1. Card compacto do Documento Ativo ---
             var pnlDoc = new Panel
             {
                 Dock = DockStyle.Top,
@@ -141,7 +140,7 @@ namespace SwGvlSheetSync
 
             _lblCurrentTxt = new Label
             {
-                Text = "TXT atual: (nenhum)",
+                Text = "GVL (.txt): (nenhum vinculado)",
                 AutoSize = true,
                 MaximumSize = new Size(280, 0),
                 ForeColor = Color.FromArgb(71, 85, 105),
@@ -150,7 +149,7 @@ namespace SwGvlSheetSync
 
             _lblCurrentLinkStatus = new Label
             {
-                Text = "Planilha: nao vinculada",
+                Text = "Planilha: nao configurada",
                 AutoSize = true,
                 MaximumSize = new Size(280, 0),
                 ForeColor = Color.FromArgb(148, 163, 184),
@@ -158,58 +157,72 @@ namespace SwGvlSheetSync
                 Margin = new Padding(0, 0, 0, 2)
             };
 
+            _lblStatusLine = new Label
+            {
+                Text = "",
+                AutoSize = true,
+                MaximumSize = new Size(280, 0),
+                ForeColor = Color.FromArgb(15, 118, 110),
+                Font = new Font("Segoe UI", 8.0f),
+                Margin = new Padding(0, 3, 0, 0),
+                Visible = false
+            };
+
             docTable.Controls.Add(topRow);
             docTable.Controls.Add(_lblCurrentTxt);
             docTable.Controls.Add(_lblCurrentLinkStatus);
+            docTable.Controls.Add(_lblStatusLine);
             pnlDoc.Controls.Add(docTable);
             mainLayout.Controls.Add(pnlDoc);
 
-            // --- 2. Botao Principal de Atualizacao ---
-            _btnUpdateNow = new Button
+            // --- 2. Opcoes de Montagem (visivel apenas quando uma Montagem esta aberta) ---
+            _pnlAssemblyOptions = new Panel
             {
-                Text = "Atualizar GVL Agora",
                 Dock = DockStyle.Top,
-                Height = 36,
-                BackColor = Color.FromArgb(22, 119, 255),
-                ForeColor = Color.White,
-                FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
-                Cursor = Cursors.Hand,
-                Margin = new Padding(0, 0, 0, 4)
+                AutoSize = true,
+                Visible = false,
+                Margin = new Padding(0, 0, 0, 8)
             };
-            _btnUpdateNow.FlatAppearance.BorderSize = 0;
-            _btnUpdateNow.Click += (s, e) => ExecuteSyncNow();
-            mainLayout.Controls.Add(_btnUpdateNow);
+            var assyTable = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                ColumnCount = 1
+            };
+            assyTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
             _chkResolveLightweight = new CheckBox
             {
-                Text = "Resolver pecas leves (Lightweight) na montagem",
+                Text = "Resolver pecas leves (Lightweight) ao atualizar",
                 Checked = true,
                 AutoSize = true,
                 ForeColor = Color.FromArgb(51, 65, 85),
                 Margin = new Padding(2, 0, 0, 4)
             };
-            mainLayout.Controls.Add(_chkResolveLightweight);
 
             _btnScanAssembly = new Button
             {
-                Text = "Listar Pecas com Planilha nesta Montagem",
+                Text = "Ver pecas vinculadas nesta montagem",
                 Dock = DockStyle.Top,
-                Height = 27,
+                Height = 26,
                 BackColor = Color.White,
                 ForeColor = Color.FromArgb(30, 41, 59),
                 FlatStyle = FlatStyle.Flat,
                 Cursor = Cursors.Hand,
-                Margin = new Padding(0, 0, 0, 10)
+                Margin = new Padding(0)
             };
             _btnScanAssembly.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
-            _btnScanAssembly.Click += (s, e) => ExecuteScanAssembly();
-            mainLayout.Controls.Add(_btnScanAssembly);
+            _btnScanAssembly.Click += (s, e) => ShowAssemblyScanDialog();
 
-            // --- 3. Grupo Configuracao / Troca de Planilha ---
+            assyTable.Controls.Add(_chkResolveLightweight);
+            assyTable.Controls.Add(_btnScanAssembly);
+            _pnlAssemblyOptions.Controls.Add(assyTable);
+            mainLayout.Controls.Add(_pnlAssemblyOptions);
+
+            // --- 3. Configuracao de Planilha e GVL (.txt) ---
             var grpConfig = new GroupBox
             {
-                Text = "Vincular / Trocar Planilha deste Documento",
+                Text = "Configurar Planilha e GVL (.txt)",
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -226,82 +239,59 @@ namespace SwGvlSheetSync
             };
             cfgTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
-            cfgTable.Controls.Add(MakeFieldLabel("1. Planilha (.xlsx, .ods, .gsheet ou link Google Sheets):"));
+            cfgTable.Controls.Add(MakeFieldLabel("1. Planilha (.xlsx, .ods, .gsheet ou URL Google Sheets):"));
 
             var srcRow = new TableLayoutPanel
-            {
-                Dock = DockStyle.Top,
-                AutoSize = true,
-                ColumnCount = 2,
-                Margin = new Padding(0, 0, 0, 4)
-            };
-            srcRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            srcRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-
-            _txtSourcePath = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(0, 1, 4, 0) };
-            _btnBrowseSource = new Button { Text = "...", Width = 32, Height = 23, FlatStyle = FlatStyle.System, Margin = new Padding(0) };
-            _btnBrowseSource.Click += (s, e) => BrowseSpreadsheetFile();
-
-            srcRow.Controls.Add(_txtSourcePath, 0, 0);
-            srcRow.Controls.Add(_btnBrowseSource, 1, 0);
-            cfgTable.Controls.Add(srcRow);
-
-            var sheetActionsRow = new TableLayoutPanel
             {
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 ColumnCount = 3,
                 Margin = new Padding(0, 0, 0, 6)
             };
-            sheetActionsRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42f));
-            sheetActionsRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32f));
-            sheetActionsRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 26f));
+            srcRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            srcRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            srcRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
-            _btnLoadSheets = new Button
+            _txtSourcePath = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(0, 1, 4, 0) };
+            // Carregamento automatico das abas ao colar/editar caminho e pressionar Enter ou sair do campo
+            _txtSourcePath.Leave += (s, e) => AutoLoadSheetsIfSourceChanged();
+            _txtSourcePath.KeyDown += (s, e) =>
             {
-                Text = "Carregar Abas",
-                Dock = DockStyle.Fill,
-                Height = 25,
-                BackColor = Color.FromArgb(241, 245, 249),
-                FlatStyle = FlatStyle.Flat,
-                Cursor = Cursors.Hand,
+                if (e.KeyCode == Keys.Enter)
+                {
+                    e.SuppressKeyPress = true;
+                    AutoLoadSheetsIfSourceChanged();
+                }
+            };
+
+            _btnBrowseSource = new Button
+            {
+                Text = "...",
+                Width = 30,
+                Height = 23,
+                FlatStyle = FlatStyle.System,
                 Margin = new Padding(0, 0, 4, 0)
             };
-            _btnLoadSheets.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
-            _btnLoadSheets.Click += (s, e) => LoadSheetsFromSource(null, null);
+            _btnBrowseSource.Click += (s, e) => BrowseSpreadsheetFile();
 
             _btnCreateXlsx = new Button
             {
                 Text = "Nova .xlsx",
-                Dock = DockStyle.Fill,
-                Height = 25,
+                Width = 70,
+                Height = 23,
                 BackColor = Color.FromArgb(239, 246, 255),
                 ForeColor = Color.FromArgb(29, 78, 216),
                 FlatStyle = FlatStyle.Flat,
                 Cursor = Cursors.Hand,
-                Margin = new Padding(0, 0, 4, 0)
+                Margin = new Padding(0)
             };
             _btnCreateXlsx.FlatAppearance.BorderColor = Color.FromArgb(147, 197, 253);
             _btnCreateXlsx.Click += (s, e) => CreateNewSpreadsheetFile();
 
-            _btnOpenSource = new Button
-            {
-                Text = "Abrir",
-                Dock = DockStyle.Fill,
-                Height = 25,
-                BackColor = Color.White,
-                ForeColor = Color.FromArgb(30, 41, 59),
-                FlatStyle = FlatStyle.Flat,
-                Cursor = Cursors.Hand,
-                Margin = new Padding(0)
-            };
-            _btnOpenSource.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
-            _btnOpenSource.Click += (s, e) => OpenCurrentSpreadsheet();
-
-            sheetActionsRow.Controls.Add(_btnLoadSheets, 0, 0);
-            sheetActionsRow.Controls.Add(_btnCreateXlsx, 1, 0);
-            sheetActionsRow.Controls.Add(_btnOpenSource, 2, 0);
-            cfgTable.Controls.Add(sheetActionsRow);
+            srcRow.Controls.Add(_txtSourcePath, 0, 0);
+            srcRow.Controls.Add(_btnBrowseSource, 1, 0);
+            srcRow.Controls.Add(_btnCreateXlsx, 2, 0);
+            cfgTable.Controls.Add(srcRow);
 
             cfgTable.Controls.Add(MakeFieldLabel("2. Aba da Planilha (1 aba = 1 arquivo .txt):"));
             _cmbSheets = new ComboBox
@@ -310,6 +300,7 @@ namespace SwGvlSheetSync
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 Margin = new Padding(0, 0, 0, 6)
             };
+            _cmbSheets.DropDown += (s, e) => AutoLoadSheetsIfSourceChanged();
             _cmbSheets.SelectedIndexChanged += (s, e) =>
             {
                 if (!_isLoadingUi) OnSelectedSheetChanged(null);
@@ -318,7 +309,7 @@ namespace SwGvlSheetSync
 
             _lblHeaderAlert = new Label
             {
-                Text = "Selecione uma planilha e uma aba para verificar os cabecalhos.",
+                Text = "Selecione ou crie uma planilha para verificar os cabecalhos.",
                 AutoSize = true,
                 MaximumSize = new Size(275, 0),
                 BackColor = Color.FromArgb(241, 245, 249),
@@ -328,6 +319,7 @@ namespace SwGvlSheetSync
             };
             cfgTable.Controls.Add(_lblHeaderAlert);
 
+            // Mapeamento das 3 colunas principais
             var mapGrid = new TableLayoutPanel
             {
                 Dock = DockStyle.Top,
@@ -352,32 +344,29 @@ namespace SwGvlSheetSync
             AddMappingRow(mapGrid, 2, "Comentario:", _cmbColComment);
             cfgTable.Controls.Add(mapGrid);
 
-            cfgTable.Controls.Add(MakeFieldLabel("3. Pasta de saida do arquivo .txt:"));
-            var dirRow = new TableLayoutPanel
+            // Campo unico para o arquivo .txt usando SaveFileDialog moderno do Windows
+            cfgTable.Controls.Add(MakeFieldLabel("3. Arquivo GVL de saida (.txt):"));
+            var txtRow = new TableLayoutPanel
             {
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 ColumnCount = 2,
-                Margin = new Padding(0, 0, 0, 4)
+                Margin = new Padding(0, 0, 0, 8)
             };
-            dirRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            dirRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            txtRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            txtRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
-            _txtOutputFolder = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(0, 1, 4, 0) };
-            _btnBrowseFolder = new Button { Text = "...", Width = 32, Height = 23, FlatStyle = FlatStyle.System, Margin = new Padding(0) };
-            _btnBrowseFolder.Click += (s, e) => BrowseOutputFolder();
+            _txtOutputTxtPath = new TextBox { Dock = DockStyle.Fill, Margin = new Padding(0, 1, 4, 0) };
+            _btnBrowseTxtSave = new Button { Text = "...", Width = 32, Height = 23, FlatStyle = FlatStyle.System, Margin = new Padding(0) };
+            _btnBrowseTxtSave.Click += (s, e) => BrowseOutputTxtFile();
 
-            dirRow.Controls.Add(_txtOutputFolder, 0, 0);
-            dirRow.Controls.Add(_btnBrowseFolder, 1, 0);
-            cfgTable.Controls.Add(dirRow);
-
-            cfgTable.Controls.Add(MakeFieldLabel("Nome do arquivo .txt:"));
-            _txtOutputFileName = new TextBox { Dock = DockStyle.Top, Margin = new Padding(0, 0, 0, 8) };
-            cfgTable.Controls.Add(_txtOutputFileName);
+            txtRow.Controls.Add(_txtOutputTxtPath, 0, 0);
+            txtRow.Controls.Add(_btnBrowseTxtSave, 1, 0);
+            cfgTable.Controls.Add(txtRow);
 
             _btnSaveAndLink = new Button
             {
-                Text = "Salvar Vinculo, Exportar .txt e Vincular",
+                Text = "Salvar Configuracao e Vincular",
                 Dock = DockStyle.Top,
                 Height = 32,
                 BackColor = Color.FromArgb(16, 137, 62),
@@ -388,18 +377,18 @@ namespace SwGvlSheetSync
                 Margin = new Padding(0)
             };
             _btnSaveAndLink.FlatAppearance.BorderSize = 0;
-            _btnSaveAndLink.Click += (s, e) => ExecuteSaveAndLink();
+            _btnSaveAndLink.Click += (s, e) => ExecuteSaveAndLink(false);
             cfgTable.Controls.Add(_btnSaveAndLink);
 
             grpConfig.Controls.Add(cfgTable);
             mainLayout.Controls.Add(grpConfig);
 
-            // --- 4. Tabela Evaluates to (somente leitura) ---
-            mainLayout.Controls.Add(MakeFieldLabel("Evaluates to (Previa calculada na unidade do documento):"));
+            // --- 4. Previa Evaluates to (somente leitura) ---
+            mainLayout.Controls.Add(MakeFieldLabel("Previa (Evaluates to na unidade do documento):"));
             _gridEval = new DataGridView
             {
                 Dock = DockStyle.Top,
-                Height = 145,
+                Height = 175,
                 ReadOnly = true,
                 AllowUserToAddRows = false,
                 AllowUserToDeleteRows = false,
@@ -411,7 +400,7 @@ namespace SwGvlSheetSync
                 SelectionMode = DataGridViewSelectionMode.FullRowSelect,
                 GridColor = Color.FromArgb(226, 232, 240),
                 Font = new Font("Segoe UI", 8.0f),
-                Margin = new Padding(0, 0, 0, 8)
+                Margin = new Padding(0)
             };
             _gridEval.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Variavel", FillWeight = 34 });
             _gridEval.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Valor / Equacao", FillWeight = 38 });
@@ -427,21 +416,6 @@ namespace SwGvlSheetSync
                 }
             });
             mainLayout.Controls.Add(_gridEval);
-
-            // --- 5. Log de Sincronizacao ---
-            mainLayout.Controls.Add(MakeFieldLabel("Log de Sincronizacao:"));
-            _txtLog = new TextBox
-            {
-                Dock = DockStyle.Top,
-                Multiline = true,
-                ReadOnly = true,
-                ScrollBars = ScrollBars.Vertical,
-                Height = 110,
-                BackColor = Color.White,
-                Font = new Font("Consolas", 8.25f),
-                ForeColor = Color.FromArgb(30, 41, 59)
-            };
-            mainLayout.Controls.Add(_txtLog);
 
             this.Controls.Add(mainLayout);
         }
@@ -483,10 +457,19 @@ namespace SwGvlSheetSync
             grid.Controls.Add(combo, 1, rowIdx);
         }
 
-        /// <summary>
-        /// Sincroniza a interface com o documento atualmente ativo no SOLIDWORKS.
-        /// Chamado automaticamente nos eventos ActiveModelDocChangeNotify e FileOpenPostNotify.
-        /// </summary>
+        private void SetStatusLine(string text, bool isError)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                _lblStatusLine.Visible = false;
+                _lblStatusLine.Text = "";
+                return;
+            }
+            _lblStatusLine.Text = text;
+            _lblStatusLine.ForeColor = isError ? Color.FromArgb(185, 28, 28) : Color.FromArgb(15, 118, 110);
+            _lblStatusLine.Visible = true;
+        }
+
         public void RefreshFromActiveDocument()
         {
             if (this.InvokeRequired)
@@ -505,11 +488,9 @@ namespace SwGvlSheetSync
                     _lblDocBadge.Text = "SEM DOCUMENTO";
                     _lblDocBadge.BackColor = Color.FromArgb(100, 116, 139);
                     _lblDocName.Text = "Abra uma Peca ou Montagem";
-                    _lblCurrentTxt.Text = "TXT atual: (nenhum)";
-                    _lblCurrentLinkStatus.Text = "Planilha: nao vinculada";
-                    _btnUpdateNow.Enabled = false;
-                    _btnScanAssembly.Visible = false;
-                    _chkResolveLightweight.Visible = false;
+                    _lblCurrentTxt.Text = "GVL (.txt): (nenhum vinculado)";
+                    _lblCurrentLinkStatus.Text = "Planilha: nao configurada";
+                    _pnlAssemblyOptions.Visible = false;
                     _btnSaveAndLink.Enabled = false;
                     return;
                 }
@@ -519,52 +500,45 @@ namespace SwGvlSheetSync
                 {
                     _lblDocBadge.Text = "MONTAGEM";
                     _lblDocBadge.BackColor = Color.FromArgb(124, 58, 237);
-                    _btnUpdateNow.Text = "Atualizar GVL da Montagem (Todas as Pecas)";
-                    _btnUpdateNow.Enabled = true;
-                    _btnScanAssembly.Visible = true;
-                    _chkResolveLightweight.Visible = true;
+                    _pnlAssemblyOptions.Visible = true;
                     _btnSaveAndLink.Enabled = true;
                 }
                 else if (info.IsPart)
                 {
                     _lblDocBadge.Text = "PECA";
                     _lblDocBadge.BackColor = Color.FromArgb(2, 132, 199);
-                    _btnUpdateNow.Text = "Atualizar GVL desta Peca";
-                    _btnUpdateNow.Enabled = true;
-                    _btnScanAssembly.Visible = false;
-                    _chkResolveLightweight.Visible = false;
+                    _pnlAssemblyOptions.Visible = false;
                     _btnSaveAndLink.Enabled = true;
                 }
                 else
                 {
                     _lblDocBadge.Text = "OUTRO";
                     _lblDocBadge.BackColor = Color.FromArgb(100, 116, 139);
-                    _btnUpdateNow.Enabled = false;
-                    _btnScanAssembly.Visible = false;
-                    _chkResolveLightweight.Visible = false;
+                    _pnlAssemblyOptions.Visible = false;
                     _btnSaveAndLink.Enabled = false;
                 }
 
                 if (info.IsLinkedToTxt)
                 {
-                    _lblCurrentTxt.Text = "TXT atual: " + Path.GetFileName(info.LinkedTxtPath);
-                    _txtOutputFolder.Text = Path.GetDirectoryName(info.LinkedTxtPath) ?? "";
-                    _txtOutputFileName.Text = Path.GetFileName(info.LinkedTxtPath);
+                    _lblCurrentTxt.Text = "GVL (.txt): " + Path.GetFileName(info.LinkedTxtPath);
+                    _txtOutputTxtPath.Text = info.LinkedTxtPath;
                 }
                 else
                 {
-                    _lblCurrentTxt.Text = "TXT atual: (nenhum vinculado)";
-                    _txtOutputFolder.Text = info.DirectoryPath ?? "";
+                    _lblCurrentTxt.Text = "GVL (.txt): (nenhum vinculado)";
                     string baseName = !string.IsNullOrEmpty(info.FilePath)
                         ? Path.GetFileNameWithoutExtension(info.FilePath)
                         : Path.GetFileNameWithoutExtension(info.Title);
-                    _txtOutputFileName.Text = (string.IsNullOrWhiteSpace(baseName) ? "GVL" : baseName) + ".txt";
+                    string suggestedFile = (string.IsNullOrWhiteSpace(baseName) ? "Projeto" : baseName) + "_GVL.txt";
+                    _txtOutputTxtPath.Text = !string.IsNullOrEmpty(info.DirectoryPath)
+                        ? Path.Combine(info.DirectoryPath, suggestedFile)
+                        : "";
                 }
 
                 if (info.ExistingLinkConfig != null)
                 {
-                    string resolvedSrc = info.ExistingLinkConfig.ResolveSourcePath(info.LinkedTxtPath);
-                    _lblCurrentLinkStatus.Text = string.Format("Vinculo: {0} -> Aba '{1}'",
+                    string resolvedSrc = info.ExistingLinkConfig.ResolveSourcePath(info.ReferencePathForRelative);
+                    _lblCurrentLinkStatus.Text = string.Format("Planilha: {0} -> Aba '{1}'",
                         GetShortSourceName(resolvedSrc), info.ExistingLinkConfig.SheetName);
                     _lblCurrentLinkStatus.ForeColor = Color.FromArgb(16, 137, 62);
 
@@ -573,16 +547,18 @@ namespace SwGvlSheetSync
                 }
                 else
                 {
-                    _lblCurrentLinkStatus.Text = "Planilha: nao vinculada a este documento";
+                    _lblCurrentLinkStatus.Text = "Planilha: nao configurada";
                     _lblCurrentLinkStatus.ForeColor = Color.FromArgb(148, 163, 184);
+                    _lastLoadedSource = "";
+                    _txtSourcePath.Text = "";
                     _cmbSheets.Items.Clear();
                     ResetHeaderCombos();
-                    SetHeaderAlert("Selecione uma planilha e uma aba para verificar os cabecalhos.", false, false);
+                    SetHeaderAlert("Selecione ou crie uma planilha para verificar os cabecalhos.", false, false);
                 }
             }
             catch (Exception ex)
             {
-                AppendLog("[ERRO] " + ex.Message);
+                SetStatusLine("Erro: " + ex.Message, true);
             }
             finally
             {
@@ -599,14 +575,25 @@ namespace SwGvlSheetSync
             return Path.GetFileName(src);
         }
 
+        private void AutoLoadSheetsIfSourceChanged()
+        {
+            if (_isLoadingUi) return;
+            string current = (_txtSourcePath.Text ?? "").Trim();
+            if (string.IsNullOrEmpty(current)) return;
+            if (string.Equals(current, _lastLoadedSource, StringComparison.OrdinalIgnoreCase)) return;
+
+            LoadSheetsFromSource(null, null);
+        }
+
         private void BrowseSpreadsheetFile()
         {
             using (var dlg = new OpenFileDialog())
             {
                 dlg.Title = "Selecionar Planilha (Excel, ONLYOFFICE, LibreOffice ou Google Sheets)";
                 dlg.Filter = "Planilhas (*.xlsx;*.xlsm;*.ods;*.gsheet)|*.xlsx;*.xlsm;*.ods;*.gsheet|Todos os arquivos (*.*)|*.*";
-                if (!string.IsNullOrEmpty(_txtOutputFolder.Text) && Directory.Exists(_txtOutputFolder.Text))
-                    dlg.InitialDirectory = _txtOutputFolder.Text;
+                string dir = GetBestInitialDirectory();
+                if (!string.IsNullOrEmpty(dir))
+                    dlg.InitialDirectory = dir;
 
                 if (dlg.ShowDialog() == DialogResult.OK)
                 {
@@ -616,11 +603,11 @@ namespace SwGvlSheetSync
             }
         }
 
-        /// <summary>Cria uma nova planilha .xlsx limpa no padrao do Equations do SOLIDWORKS e oferece abri-la imediatamente.</summary>
+        /// <summary>Cria uma nova planilha .xlsx limpa (Variavel | Valor / Equacao | Comentario) e oferece abrir no editor padrao.</summary>
         private void CreateNewSpreadsheetFile()
         {
             ActiveDocInfo info = SolidWorksSyncService.GetActiveDocumentInfo(_swApp);
-            string baseName = "GVL_Projeto";
+            string baseName = "Projeto";
             if (info.HasDocument)
             {
                 string docBase = !string.IsNullOrEmpty(info.FilePath)
@@ -636,12 +623,10 @@ namespace SwGvlSheetSync
                 dlg.Filter = "Planilha Excel / ONLYOFFICE (*.xlsx)|*.xlsx";
                 dlg.DefaultExt = "xlsx";
                 dlg.AddExtension = true;
-                dlg.FileName = baseName + "_GVL.xlsx";
+                dlg.FileName = baseName + "_Planilha.xlsx";
 
-                string initialDir = !string.IsNullOrEmpty(_txtOutputFolder.Text) && Directory.Exists(_txtOutputFolder.Text)
-                    ? _txtOutputFolder.Text
-                    : info.DirectoryPath;
-                if (!string.IsNullOrEmpty(initialDir) && Directory.Exists(initialDir))
+                string initialDir = GetBestInitialDirectory();
+                if (!string.IsNullOrEmpty(initialDir))
                     dlg.InitialDirectory = initialDir;
 
                 if (dlg.ShowDialog() != DialogResult.OK)
@@ -651,12 +636,11 @@ namespace SwGvlSheetSync
                 {
                     SpreadsheetReader.CreateMinimalXlsx(dlg.FileName, baseName);
                     _txtSourcePath.Text = dlg.FileName;
-                    if (string.IsNullOrWhiteSpace(_txtOutputFolder.Text))
-                        _txtOutputFolder.Text = Path.GetDirectoryName(dlg.FileName) ?? "";
+                    if (string.IsNullOrWhiteSpace(_txtOutputTxtPath.Text))
+                        _txtOutputTxtPath.Text = Path.Combine(Path.GetDirectoryName(dlg.FileName) ?? "", baseName + "_GVL.txt");
 
                     LoadSheetsFromSource(baseName, null);
-                    AppendLog(string.Format("[{0}] Planilha criada: {1}",
-                        DateTime.Now.ToString("HH:mm:ss"), Path.GetFileName(dlg.FileName)));
+                    SetStatusLine("Planilha criada: " + Path.GetFileName(dlg.FileName), false);
 
                     var openNow = MessageBox.Show(
                         "Planilha criada com sucesso!\r\nDeseja abrir agora no seu editor padrao (ONLYOFFICE / Excel)?",
@@ -665,60 +649,102 @@ namespace SwGvlSheetSync
                         MessageBoxIcon.Question);
 
                     if (openNow == DialogResult.Yes)
-                        OpenCurrentSpreadsheet();
+                        LaunchFileOrUrl(dlg.FileName);
                 }
                 catch (Exception ex)
                 {
-                    AppendLog("[ERRO] " + ex.Message);
                     MessageBox.Show("Erro ao criar planilha:\r\n" + ex.Message,
                         "Nova Planilha .xlsx", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             }
         }
 
-        private void OpenCurrentSpreadsheet()
+        /// <summary>Abre o SaveFileDialog moderno do Windows para escolher pasta e nome do arquivo GVL (.txt).</summary>
+        private string PromptSaveTxtPath(string currentPath, string suggestedSheetName)
         {
-            string src = (_txtSourcePath.Text ?? "").Trim();
-            if (string.IsNullOrEmpty(src))
+            using (var dlg = new SaveFileDialog())
             {
-                MessageBox.Show("Nenhuma planilha selecionada para abrir.",
-                    "GVL Planilha", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
+                dlg.Title = "Salvar arquivo GVL do SOLIDWORKS (.txt)";
+                dlg.Filter = "Arquivo GVL SolidWorks (*.txt)|*.txt";
+                dlg.DefaultExt = "txt";
+                dlg.AddExtension = true;
+                dlg.OverwritePrompt = false;
 
-            try
-            {
-                Process.Start(new ProcessStartInfo(src) { UseShellExecute = true });
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show("Nao foi possivel abrir a planilha:\r\n" + ex.Message,
-                    "GVL Planilha", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                string initialDir = "";
+                string initialFile = "";
+
+                if (!string.IsNullOrWhiteSpace(currentPath))
+                {
+                    try
+                    {
+                        initialDir = Path.GetDirectoryName(currentPath) ?? "";
+                        initialFile = Path.GetFileName(currentPath) ?? "";
+                    }
+                    catch { }
+                }
+
+                if (string.IsNullOrEmpty(initialDir) || !Directory.Exists(initialDir))
+                    initialDir = GetBestInitialDirectory();
+
+                if (string.IsNullOrEmpty(initialFile))
+                {
+                    string safe = string.IsNullOrWhiteSpace(suggestedSheetName) ? "Projeto" : suggestedSheetName.Trim();
+                    foreach (char bad in Path.GetInvalidFileNameChars())
+                        safe = safe.Replace(bad, '_');
+                    initialFile = safe.EndsWith("_GVL", StringComparison.OrdinalIgnoreCase)
+                        ? safe + ".txt"
+                        : safe + "_GVL.txt";
+                }
+
+                if (!string.IsNullOrEmpty(initialDir) && Directory.Exists(initialDir))
+                    dlg.InitialDirectory = initialDir;
+                dlg.FileName = initialFile;
+
+                return dlg.ShowDialog() == DialogResult.OK ? dlg.FileName : "";
             }
         }
 
-        private void BrowseOutputFolder()
+        private void BrowseOutputTxtFile()
         {
-            using (var dlg = new FolderBrowserDialog())
-            {
-                dlg.Description = "Escolha a pasta onde o arquivo .txt de variaveis sera salvo";
-                if (!string.IsNullOrEmpty(_txtOutputFolder.Text) && Directory.Exists(_txtOutputFolder.Text))
-                    dlg.SelectedPath = _txtOutputFolder.Text;
+            string chosen = PromptSaveTxtPath(_txtOutputTxtPath.Text, _cmbSheets.SelectedItem as string);
+            if (!string.IsNullOrEmpty(chosen))
+                _txtOutputTxtPath.Text = chosen;
+        }
 
-                if (dlg.ShowDialog() == DialogResult.OK)
-                    _txtOutputFolder.Text = dlg.SelectedPath;
+        private string GetBestInitialDirectory()
+        {
+            if (!string.IsNullOrWhiteSpace(_txtOutputTxtPath.Text))
+            {
+                try
+                {
+                    string d = Path.GetDirectoryName(_txtOutputTxtPath.Text.Trim());
+                    if (!string.IsNullOrEmpty(d) && Directory.Exists(d)) return d;
+                }
+                catch { }
             }
+            if (!string.IsNullOrWhiteSpace(_txtSourcePath.Text))
+            {
+                try
+                {
+                    string s = _txtSourcePath.Text.Trim();
+                    if (!s.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string d = Path.GetDirectoryName(s);
+                        if (!string.IsNullOrEmpty(d) && Directory.Exists(d)) return d;
+                    }
+                }
+                catch { }
+            }
+            ActiveDocInfo info = SolidWorksSyncService.GetActiveDocumentInfo(_swApp);
+            if (!string.IsNullOrEmpty(info.DirectoryPath) && Directory.Exists(info.DirectoryPath))
+                return info.DirectoryPath;
+            return "";
         }
 
         private void LoadSheetsFromSource(string preferredSheet, GvlColumnMapping preferredColumns)
         {
             string src = (_txtSourcePath.Text ?? "").Trim();
-            if (string.IsNullOrEmpty(src))
-            {
-                MessageBox.Show("Informe o caminho de uma planilha (.xlsx, .ods, .gsheet) ou cole um link do Google Sheets.",
-                    "GVL Planilha", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return;
-            }
+            if (string.IsNullOrEmpty(src)) return;
 
             bool prevLoading = _isLoadingUi;
             _isLoadingUi = true;
@@ -726,6 +752,7 @@ namespace SwGvlSheetSync
             {
                 Cursor.Current = Cursors.WaitCursor;
                 List<string> sheets = SpreadsheetReader.GetSheetNames(src);
+                _lastLoadedSource = src;
                 _cmbSheets.Items.Clear();
 
                 foreach (string s in sheets)
@@ -737,6 +764,7 @@ namespace SwGvlSheetSync
                     return;
                 }
 
+                // Por padrao, seleciona sempre a primeira aba (indice 0), ou a aba ja salva no vinculo
                 int selectIdx = 0;
                 if (!string.IsNullOrEmpty(preferredSheet))
                 {
@@ -756,7 +784,6 @@ namespace SwGvlSheetSync
             catch (Exception ex)
             {
                 SetHeaderAlert("Erro ao ler planilha: " + ex.Message, true, false);
-                AppendLog("[ERRO] " + ex.Message);
             }
             finally
             {
@@ -780,13 +807,20 @@ namespace SwGvlSheetSync
                 PopulateHeaderCombo(_cmbColValue, res.AvailableHeaders, res.MatchedValueHeader, false);
                 PopulateHeaderCombo(_cmbColComment, res.AvailableHeaders, res.MatchedCommentHeader, true);
 
+                // Se ainda nao houver .txt vinculado, sugere <NomeDaAba>_GVL.txt na pasta do projeto
                 ActiveDocInfo info = SolidWorksSyncService.GetActiveDocumentInfo(_swApp);
                 if (!info.IsLinkedToTxt)
                 {
                     string safeName = sheet.Trim();
                     foreach (char bad in Path.GetInvalidFileNameChars())
                         safeName = safeName.Replace(bad, '_');
-                    _txtOutputFileName.Text = safeName + ".txt";
+                    string suggestedTxt = safeName.EndsWith("_GVL", StringComparison.OrdinalIgnoreCase)
+                        ? safeName + ".txt"
+                        : safeName + "_GVL.txt";
+                    string dir = GetBestInitialDirectory();
+                    _txtOutputTxtPath.Text = !string.IsNullOrEmpty(dir)
+                        ? Path.Combine(dir, suggestedTxt)
+                        : suggestedTxt;
                 }
 
                 HighlightMissing(_cmbColName, !res.FoundName);
@@ -800,17 +834,13 @@ namespace SwGvlSheetSync
 
                 if (missing.Count == 0)
                 {
-                    string msg = string.Format("Cabecalhos OK (linha {0}): Variavel, Valor / Equacao e Comentario.", res.HeaderRowNumber);
-                    if (!string.IsNullOrEmpty(res.MatchedEvaluatesToHeader))
-                        msg += " (+ Evaluates to)";
-                    SetHeaderAlert(msg, false, true);
+                    SetHeaderAlert(string.Format("Cabecalhos OK (linha {0}): Variavel, Valor / Equacao e Comentario.", res.HeaderRowNumber), false, true);
                 }
                 else
                 {
-                    string msg = string.Format(
+                    SetHeaderAlert(string.Format(
                         "Atencao: nao encontrei automaticamente: {0}. Selecione ou edite o nome da coluna nos campos destacados.",
-                        string.Join(", ", missing));
-                    SetHeaderAlert(msg, true, false);
+                        string.Join(", ", missing)), true, false);
                 }
 
                 RefreshEvaluatesToGrid();
@@ -818,7 +848,6 @@ namespace SwGvlSheetSync
             catch (Exception ex)
             {
                 SetHeaderAlert("Erro ao inspecionar aba: " + ex.Message, true, false);
-                AppendLog("[ERRO] " + ex.Message);
             }
             finally
             {
@@ -862,10 +891,7 @@ namespace SwGvlSheetSync
                 List<EvaluatedVariableRow> evalRows = SpreadsheetReader.PreviewSheetEvaluation(src, sheet, map, targetUnit);
                 PopulateEvalGrid(evalRows);
             }
-            catch
-            {
-                // Ignora durante digitacao parcial de cabecalho
-            }
+            catch { }
         }
 
         private void PopulateEvalGrid(List<EvaluatedVariableRow> evalRows)
@@ -920,18 +946,23 @@ namespace SwGvlSheetSync
             }
         }
 
-        private void ExecuteSaveAndLink()
+        /// <summary>
+        /// Exporta o .txt, salva o .txt.gvl.json e vincula no SOLIDWORKS.
+        /// Se 'alwaysPromptPathWhenMissing' for true (chamado via Atualizar GVL sem .txt vinculado),
+        /// abre o SaveFileDialog moderno do Windows para o usuario confirmar onde criar o .txt.
+        /// </summary>
+        public bool ExecuteSaveAndLink(bool promptSaveDialog)
         {
+            AutoLoadSheetsIfSourceChanged();
+
             string src = (_txtSourcePath.Text ?? "").Trim();
             string sheet = _cmbSheets.SelectedItem as string;
-            string outDir = (_txtOutputFolder.Text ?? "").Trim();
-            string outFile = (_txtOutputFileName.Text ?? "").Trim();
 
             if (string.IsNullOrEmpty(src) || string.IsNullOrEmpty(sheet))
             {
-                MessageBox.Show("Selecione uma planilha e uma aba antes de salvar.", "GVL Planilha",
+                MessageBox.Show("Selecione uma planilha e uma aba antes de vincular.", "GVL Planilha",
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
+                return false;
             }
 
             string colName = (_cmbColName.Text ?? "").Trim();
@@ -944,7 +975,7 @@ namespace SwGvlSheetSync
                     "Colunas obrigatorias", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 HighlightMissing(_cmbColName, string.IsNullOrEmpty(colName));
                 HighlightMissing(_cmbColValue, string.IsNullOrEmpty(colValue));
-                return;
+                return false;
             }
 
             if (string.IsNullOrEmpty(colComment))
@@ -954,22 +985,20 @@ namespace SwGvlSheetSync
                     "Coluna de Comentario vazia",
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Question);
-                if (confirm != DialogResult.Yes) return;
+                if (confirm != DialogResult.Yes) return false;
             }
 
-            if (string.IsNullOrEmpty(outDir))
+            string fullTxtPath = (_txtOutputTxtPath.Text ?? "").Trim();
+            if (promptSaveDialog || string.IsNullOrEmpty(fullTxtPath) || !Path.IsPathRooted(fullTxtPath))
             {
-                MessageBox.Show("Escolha a pasta de saida onde o arquivo .txt sera salvo.",
-                    "Pasta de saida", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
+                string chosen = PromptSaveTxtPath(fullTxtPath, sheet);
+                if (string.IsNullOrEmpty(chosen)) return false;
+                fullTxtPath = chosen;
+                _txtOutputTxtPath.Text = fullTxtPath;
             }
 
-            if (string.IsNullOrEmpty(outFile))
-                outFile = sheet + ".txt";
-            if (!outFile.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
-                outFile += ".txt";
-
-            string fullTxtPath = Path.Combine(outDir, outFile);
+            if (!fullTxtPath.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
+                fullTxtPath += ".txt";
 
             var mapping = new GvlColumnMapping
             {
@@ -985,21 +1014,23 @@ namespace SwGvlSheetSync
                     _swApp, src, sheet, mapping, fullTxtPath, "UTF8BOM");
 
                 PopulateEvalGrid(exp.EvaluatedRows);
-                AppendLog(string.Format("[{0}] Vinculado e exportado: {1} ({2} variaveis) <- Aba '{3}'{4}",
-                    DateTime.Now.ToString("HH:mm:ss"),
-                    Path.GetFileName(exp.TxtPath),
-                    exp.VariableCount,
-                    exp.SheetName,
-                    exp.EvaluatesToWrittenToSheet ? " [Evaluates to gravado na .xlsx]" : ""));
-                foreach (string w in exp.Warnings)
-                    AppendLog("  [AVISO] " + w);
+                SetStatusLine(string.Format("Atualizado ({0}): {1} ({2} var.)",
+                    DateTime.Now.ToString("HH:mm:ss"), Path.GetFileName(exp.TxtPath), exp.VariableCount), false);
+
+                if (exp.Warnings.Count > 0)
+                {
+                    MessageBox.Show(string.Join("\r\n", exp.Warnings),
+                        "GVL Planilha - Avisos", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
 
                 RefreshFromActiveDocument();
+                return true;
             }
             catch (Exception ex)
             {
-                AppendLog("[ERRO] " + ex.Message);
-                MessageBox.Show(ex.Message, "Erro ao vincular planilha", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                SetStatusLine("Erro: " + ex.Message, true);
+                MessageBox.Show(ex.Message, "Erro ao salvar e vincular GVL", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
             }
             finally
             {
@@ -1007,44 +1038,91 @@ namespace SwGvlSheetSync
             }
         }
 
-        /// <summary>Executa a atualizacao da peca ativa ou de toda a montagem aberta.</summary>
-        public void ExecuteSyncNow()
+        /// <summary>
+        /// Acao do botao principal "Atualizar GVL" do CommandManager:
+        /// - Se ja existe .txt vinculado (ou montagem com pecas vinculadas): atualiza os .txt e reconstroi tudo.
+        /// - Se a peca ainda NAO tem .txt vinculado, mas tem uma planilha selecionada no painel:
+        ///   abre o SaveFileDialog moderno do Windows perguntando onde salvar o .txt, cria, vincula e reconstroi!
+        /// - Se nao tem nem planilha nem .txt: abre o painel de configuracao e orienta o usuario.
+        /// </summary>
+        public void ExecutePrimaryUpdate(Action showTaskPaneAction)
         {
+            ActiveDocInfo info = SolidWorksSyncService.GetActiveDocumentInfo(_swApp);
+            if (!info.HasDocument || (!info.IsPart && !info.IsAssembly))
+            {
+                MessageBox.Show("Abra uma Peca (.SLDPRT) ou Montagem (.SLDASM) para atualizar o GVL.",
+                    "Atualizar GVL", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            // Caso 1: Peca sem .txt vinculado (ou .txt sem .gvl.json), mas com planilha ja selecionada no painel
+            if (info.IsPart && (!info.IsLinkedToTxt || info.ExistingLinkConfig == null))
+            {
+                string srcInPanel = (_txtSourcePath.Text ?? "").Trim();
+                if (!string.IsNullOrEmpty(srcInPanel))
+                {
+                    // Se o .txt ainda nao existe/nao esta vinculado, pergunta onde salvar usando o SaveFileDialog do Windows
+                    bool needPrompt = !info.IsLinkedToTxt;
+                    ExecuteSaveAndLink(needPrompt);
+                    return;
+                }
+
+                if (showTaskPaneAction != null) showTaskPaneAction();
+                MessageBox.Show(
+                    "Esta peca ainda nao tem uma planilha vinculada.\r\nSelecione ou crie uma planilha no painel 'GVL Planilha'.",
+                    "Atualizar GVL", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            // Caso 2: Atualizacao normal de Peca ja vinculada ou Montagem inteira
             try
             {
                 Cursor.Current = Cursors.WaitCursor;
                 SyncReport report = SolidWorksSyncService.UpdateActiveDocumentOrAssembly(
-                    _swApp, _chkResolveLightweight.Checked);
+                    _swApp, ResolveLightweightEnabled);
 
-                string ts = DateTime.Now.ToString("HH:mm:ss");
                 if (report.LastEvaluatedRows != null && report.LastEvaluatedRows.Count > 0)
                     PopulateEvalGrid(report.LastEvaluatedRows);
 
-                if (report.UpdatedTxtCount > 0)
+                // Se for uma montagem sem nenhuma peca vinculada, mas ha uma planilha selecionada no painel para a raiz
+                if (info.IsAssembly && report.UpdatedTxtCount == 0 && report.Errors.Count == 0 &&
+                    !string.IsNullOrWhiteSpace(_txtSourcePath.Text))
                 {
-                    AppendLog(string.Format("[{0}] CONCLUIDO: {1} .txt(s) | {2} modelo(s) | {3} variaveis",
-                        ts, report.UpdatedTxtCount, report.UpdatedModelCount, report.TotalVariablesExported));
+                    ExecuteSaveAndLink(!info.IsLinkedToTxt);
+                    return;
                 }
 
-                foreach (string m in report.Messages) AppendLog("  + " + m);
-                foreach (string w in report.Warnings) AppendLog("  [AVISO] " + w);
-                foreach (string e in report.Errors) AppendLog("  [ERRO] " + e);
+                if (report.UpdatedTxtCount > 0)
+                {
+                    SetStatusLine(string.Format("Atualizado ({0}): {1} .txt | {2} modelo(s) | {3} var.",
+                        DateTime.Now.ToString("HH:mm:ss"),
+                        report.UpdatedTxtCount,
+                        report.UpdatedModelCount,
+                        report.TotalVariablesExported), false);
+                }
 
                 if (report.Errors.Count > 0)
                 {
+                    SetStatusLine("Erros ao atualizar GVL.", true);
                     MessageBox.Show(string.Join("\r\n", report.Errors),
-                        "GVL Planilha - Erros na atualizacao", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        "Atualizar GVL - Erros", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
                 else if (report.UpdatedTxtCount == 0 && report.Warnings.Count > 0)
                 {
+                    if (showTaskPaneAction != null) showTaskPaneAction();
                     MessageBox.Show(string.Join("\r\n", report.Warnings),
-                        "GVL Planilha", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        "Atualizar GVL", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                else if (report.Warnings.Count > 0)
+                {
+                    MessageBox.Show(string.Join("\r\n", report.Warnings),
+                        "Atualizar GVL - Avisos", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
             }
             catch (Exception ex)
             {
-                AppendLog("[ERRO] " + ex.Message);
-                MessageBox.Show(ex.Message, "GVL Planilha", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                SetStatusLine("Erro: " + ex.Message, true);
+                MessageBox.Show(ex.Message, "Atualizar GVL", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             finally
             {
@@ -1052,18 +1130,131 @@ namespace SwGvlSheetSync
             }
         }
 
-        private void ExecuteScanAssembly()
+        /// <summary>
+        /// Acao do botao principal "Abrir Planilha" do CommandManager:
+        /// Abre no ONLYOFFICE / Excel / Navegador a planilha vinculada ao documento ativo
+        /// (ou a planilha geral usada pelas pecas da montagem aberta).
+        /// </summary>
+        public void ExecuteOpenLinkedSpreadsheet(Action showTaskPaneAction)
+        {
+            ActiveDocInfo info = SolidWorksSyncService.GetActiveDocumentInfo(_swApp);
+
+            // 1. Documento ativo tem vinculo salvo na propria peca/montagem
+            if (info.ExistingLinkConfig != null)
+            {
+                string resolved = info.ExistingLinkConfig.ResolveSourcePath(info.ReferencePathForRelative);
+                if (!string.IsNullOrWhiteSpace(resolved))
+                {
+                    LaunchFileOrUrl(resolved);
+                    return;
+                }
+            }
+
+            // 2. Ha uma planilha preenchida no painel de configuracao
+            string panelSrc = (_txtSourcePath.Text ?? "").Trim();
+            if (!string.IsNullOrEmpty(panelSrc))
+            {
+                LaunchFileOrUrl(panelSrc);
+                return;
+            }
+
+            // 3. Se for Montagem sem planilha na raiz, procura planilhas vinculadas as pecas da montagem
+            if (info.IsAssembly)
+            {
+                AssemblyScanResult scan = SolidWorksSyncService.ScanActiveAssembly(_swApp, ResolveLightweightEnabled);
+                var uniqueSources = scan.LinkedTxts
+                    .Where(t => t.HasSpreadsheetLink && t.LinkConfig != null)
+                    .Select(t => t.LinkConfig.ResolveSourcePath(t.ReferenceFileForSource))
+                    .Where(p => !string.IsNullOrWhiteSpace(p))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                if (uniqueSources.Count == 1)
+                {
+                    LaunchFileOrUrl(uniqueSources[0]);
+                    return;
+                }
+
+                if (uniqueSources.Count > 1)
+                {
+                    string picked = ShowPickSpreadsheetDialog(uniqueSources);
+                    if (!string.IsNullOrEmpty(picked))
+                        LaunchFileOrUrl(picked);
+                    return;
+                }
+            }
+
+            if (showTaskPaneAction != null) showTaskPaneAction();
+            MessageBox.Show(
+                "Nenhuma planilha vinculada encontrada para o documento ativo.\r\nSelecione ou crie uma planilha no painel 'GVL Planilha'.",
+                "Abrir Planilha", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        private static string ShowPickSpreadsheetDialog(List<string> sources)
+        {
+            using (var form = new Form())
+            {
+                form.Text = "Abrir Planilha da Montagem";
+                form.Width = 460;
+                form.Height = 250;
+                form.StartPosition = FormStartPosition.CenterParent;
+                form.FormBorderStyle = FormBorderStyle.FixedDialog;
+                form.MaximizeBox = false;
+                form.MinimizeBox = false;
+
+                var lbl = new Label
+                {
+                    Text = "Esta montagem utiliza mais de uma planilha. Escolha qual abrir:",
+                    Dock = DockStyle.Top,
+                    Height = 32,
+                    Padding = new Padding(10, 8, 10, 0)
+                };
+
+                var list = new ListBox
+                {
+                    Dock = DockStyle.Fill,
+                    Margin = new Padding(10)
+                };
+                foreach (string s in sources) list.Items.Add(s);
+                if (list.Items.Count > 0) list.SelectedIndex = 0;
+
+                var btnPanel = new FlowLayoutPanel
+                {
+                    Dock = DockStyle.Bottom,
+                    FlowDirection = FlowDirection.RightToLeft,
+                    Height = 42,
+                    Padding = new Padding(8)
+                };
+                var btnOk = new Button { Text = "Abrir", DialogResult = DialogResult.OK, Width = 85 };
+                var btnCancel = new Button { Text = "Cancelar", DialogResult = DialogResult.Cancel, Width = 85 };
+                btnPanel.Controls.Add(btnCancel);
+                btnPanel.Controls.Add(btnOk);
+
+                list.DoubleClick += (s, e) => { form.DialogResult = DialogResult.OK; form.Close(); };
+
+                form.Controls.Add(list);
+                form.Controls.Add(lbl);
+                form.Controls.Add(btnPanel);
+                form.AcceptButton = btnOk;
+                form.CancelButton = btnCancel;
+
+                return form.ShowDialog() == DialogResult.OK ? (list.SelectedItem as string) : "";
+            }
+        }
+
+        private void ShowAssemblyScanDialog()
         {
             try
             {
                 Cursor.Current = Cursors.WaitCursor;
-                AssemblyScanResult scan = SolidWorksSyncService.ScanActiveAssembly(_swApp, _chkResolveLightweight.Checked);
-                AppendLog(string.Format("=== Montagem '{0}' ({1} modelos unicos) ===",
-                    scan.RootTitle, scan.TotalUniqueModelsScanned));
+                AssemblyScanResult scan = SolidWorksSyncService.ScanActiveAssembly(_swApp, ResolveLightweightEnabled);
+                var sb = new StringBuilder();
+                sb.AppendLine(string.Format("Montagem: {0} ({1} modelos unicos)", scan.RootTitle, scan.TotalUniqueModelsScanned));
+                sb.AppendLine();
 
                 if (scan.LinkedTxts.Count == 0)
                 {
-                    AppendLog("  Nenhum arquivo .txt externo vinculado encontrado.");
+                    sb.AppendLine("Nenhum arquivo GVL (.txt) externo vinculado encontrado.");
                 }
                 else
                 {
@@ -1071,28 +1262,29 @@ namespace SwGvlSheetSync
                     {
                         if (entry.HasSpreadsheetLink)
                         {
-                            string srcShort = GetShortSourceName(entry.LinkConfig.ResolveSourcePath(entry.TxtPath));
-                            AppendLog(string.Format("  [PLANILHA] {0} <- {1} (Aba '{2}') | Usado em: {3}",
-                                Path.GetFileName(entry.TxtPath),
-                                srcShort,
-                                entry.LinkConfig.SheetName,
-                                string.Join(", ", entry.ComponentNames)));
+                            string srcShort = GetShortSourceName(entry.LinkConfig.ResolveSourcePath(entry.ReferenceFileForSource));
+                            sb.AppendLine(string.Format("• [PLANILHA] {0}", Path.GetFileName(entry.TxtPath)));
+                            sb.AppendLine(string.Format("   Origem: {0}  |  Aba: '{1}'", srcShort, entry.LinkConfig.SheetName));
+                            sb.AppendLine(string.Format("   Pecas: {0}", string.Join(", ", entry.ComponentNames)));
+                            sb.AppendLine();
                         }
                         else
                         {
-                            AppendLog(string.Format("  [TXT MANUAL] {0} (sem .gvl.json) | Usado em: {1}",
-                                Path.GetFileName(entry.TxtPath),
-                                string.Join(", ", entry.ComponentNames)));
+                            sb.AppendLine(string.Format("• [TXT SEM PLANILHA] {0}", Path.GetFileName(entry.TxtPath)));
+                            sb.AppendLine(string.Format("   Pecas: {0}", string.Join(", ", entry.ComponentNames)));
+                            sb.AppendLine();
                         }
                     }
                 }
 
                 if (scan.LightweightSkippedCount > 0)
-                    AppendLog(string.Format("  [INFO] {0} componente(s) leve(s) nao inspecionado(s).", scan.LightweightSkippedCount));
+                    sb.AppendLine(string.Format("Nota: {0} componente(s) leve(s) (Lightweight) ignorado(s).", scan.LightweightSkippedCount));
+
+                MessageBox.Show(sb.ToString().Trim(), "Pecas Vinculadas na Montagem", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
             {
-                AppendLog("[ERRO] " + ex.Message);
+                MessageBox.Show(ex.Message, "Erro ao inspecionar montagem", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             finally
             {
@@ -1100,18 +1292,17 @@ namespace SwGvlSheetSync
             }
         }
 
-        private void AppendLog(string line)
+        private static void LaunchFileOrUrl(string target)
         {
-            if (this.InvokeRequired)
+            try
             {
-                this.BeginInvoke(new Action<string>(AppendLog), line);
-                return;
+                Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
             }
-            if (_txtLog.TextLength > 0)
-                _txtLog.AppendText("\r\n");
-            _txtLog.AppendText(line);
-            _txtLog.SelectionStart = _txtLog.TextLength;
-            _txtLog.ScrollToCaret();
+            catch (Exception ex)
+            {
+                MessageBox.Show("Nao foi possivel abrir a planilha:\r\n" + ex.Message,
+                    "Abrir Planilha", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
     }
 }
