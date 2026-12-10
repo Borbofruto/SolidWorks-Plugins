@@ -196,11 +196,13 @@ namespace SwGvlSheetSync
         public string SheetName { get; set; }
         public string SourcePath { get; set; }
         public int VariableCount { get; set; }
+        public List<string> GeneratedLines { get; set; }
         public List<EvaluatedVariableRow> EvaluatedRows { get; set; }
         public List<string> Warnings { get; set; }
 
         public ExportResult()
         {
+            GeneratedLines = new List<string>();
             EvaluatedRows = new List<EvaluatedVariableRow>();
             Warnings = new List<string>();
         }

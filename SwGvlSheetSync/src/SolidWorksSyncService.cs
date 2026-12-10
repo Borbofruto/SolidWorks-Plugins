@@ -166,6 +166,51 @@ namespace SwGvlSheetSync
             doc.SetSaveFlag();
         }
 
+        /// <summary>
+        /// Repara automaticamente caminhos de .txt quebrados quando a pasta do projeto foi renomeada ou movida
+        /// (o SOLIDWORKS salva EquationMgr.FilePath como caminho absoluto, ficando desatualizado ao renomear pastas).
+        /// </summary>
+        private static string ResolveTxtPathForModel(IModelDoc2 doc, string rawTxtPath)
+        {
+            string fp = (rawTxtPath ?? "").Trim();
+            if (string.IsNullOrEmpty(fp)) return "";
+
+            string fullTxt = fp;
+            try { fullTxt = Path.GetFullPath(fp); } catch { }
+
+            // Se o arquivo .txt ja existe exatamente onde o SOLIDWORKS aponta, mantem intacto
+            if (File.Exists(fullTxt))
+                return fullTxt;
+
+            string modelPath = doc != null ? (doc.GetPathName() ?? "") : "";
+            string modelDir = !string.IsNullOrWhiteSpace(modelPath) ? (Path.GetDirectoryName(modelPath) ?? "") : "";
+            string fileName = Path.GetFileName(fullTxt);
+
+            if (!string.IsNullOrEmpty(modelDir) && Directory.Exists(modelDir) && !string.IsNullOrEmpty(fileName))
+            {
+                // 1. Verifica se o .txt foi movido junto com a peca para a mesma pasta
+                string inModelDir = Path.Combine(modelDir, fileName);
+                if (File.Exists(inModelDir))
+                    return inModelDir;
+
+                // 2. Verifica se o .txt compartilhado esta na pasta pai da pasta atual da peca
+                DirectoryInfo parentInfo = Directory.GetParent(modelDir);
+                if (parentInfo != null && parentInfo.Exists)
+                {
+                    string inParentDir = Path.Combine(parentInfo.FullName, fileName);
+                    if (File.Exists(inParentDir))
+                        return inParentDir;
+                }
+
+                // 3. Se a pasta antiga do .txt nem existe mais, redireciona automaticamente para a pasta atual da peca
+                string oldDir = Path.GetDirectoryName(fullTxt) ?? "";
+                if (string.IsNullOrEmpty(oldDir) || !Directory.Exists(oldDir))
+                    return inModelDir;
+            }
+
+            return fullTxt;
+        }
+
         public static ActiveDocInfo GetActiveDocumentInfo(ISldWorks swApp)
         {
             var info = new ActiveDocInfo();
@@ -187,8 +232,8 @@ namespace SwGvlSheetSync
                 IEquationMgr eqMgr = doc.GetEquationMgr();
                 if (eqMgr != null)
                 {
-                    string fp = eqMgr.FilePath ?? "";
-                    info.LinkedTxtPath = fp.Trim();
+                    string fp = ResolveTxtPathForModel(doc, eqMgr.FilePath);
+                    info.LinkedTxtPath = fp;
                     info.IsLinkedToTxt = eqMgr.LinkToFile && !string.IsNullOrEmpty(info.LinkedTxtPath);
                 }
 
@@ -242,18 +287,98 @@ namespace SwGvlSheetSync
             };
             SaveLinkConfigToModel(doc, cfg);
 
-            // 3. Vincula o .txt no Equation Manager do documento ativo e atualiza
+            // 3. Injeta/atualiza todas as variaveis no Equation Manager, vincula o .txt e reconstroi
+            SyncEquationsIntoModel(doc, fullTxtPath, exp.GeneratedLines, exp.Warnings);
+            doc.ForceRebuild3(false);
+
+            return exp;
+        }
+
+        /// <summary>
+        /// Sincroniza as linhas do .txt diretamente no IEquationMgr do SOLIDWORKS:
+        /// - UpdateValuesFromExternalEquationFile() sozinho NAO importa variaveis novas em pecas vazias ou editadas.
+        /// - Este metodo desvincula temporariamente, atualiza variaveis globais existentes (preservando cotas de esboco),
+        ///   insere quaisquer variaveis novas via Add2 e reestabelece o vinculo externo com o .txt.
+        /// </summary>
+        private static void SyncEquationsIntoModel(IModelDoc2 doc, string fullTxtPath, List<string> generatedLines, List<string> warnings)
+        {
             IEquationMgr eqMgr = doc.GetEquationMgr();
             if (eqMgr == null)
-                throw new InvalidOperationException("Nao foi possivel acessar o Equation Manager do documento ativo.");
+                throw new InvalidOperationException("Nao foi possivel acessar o Equation Manager do documento.");
 
+            // Desvincula temporariamente para liberar edicao/adicao via API
+            try { eqMgr.LinkToFile = false; } catch { }
+            try { eqMgr.AutomaticSolveOrder = true; } catch { }
+
+            // Mapeia variaveis globais ja existentes no modelo (sem mexer em equacoes de dimensoes D1@Sketch1)
+            var existingByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            int existingCount = eqMgr.GetCount();
+            for (int i = 0; i < existingCount; i++)
+            {
+                bool isGlobal = false;
+                try { isGlobal = eqMgr.get_GlobalVariable(i); } catch { }
+                if (!isGlobal) continue;
+
+                string eqText = eqMgr.get_Equation(i) ?? "";
+                string varName = ExtractVariableNameFromEquation(eqText);
+                if (!string.IsNullOrEmpty(varName) && !existingByName.ContainsKey(varName))
+                    existingByName[varName] = i;
+            }
+
+            // Atualiza variaveis existentes e adiciona as novas
+            if (generatedLines != null)
+            {
+                foreach (string line in generatedLines)
+                {
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+                    string varName = ExtractVariableNameFromEquation(line);
+                    if (string.IsNullOrEmpty(varName)) continue;
+
+                    int existingIdx;
+                    if (existingByName.TryGetValue(varName, out existingIdx))
+                    {
+                        eqMgr.set_Equation(existingIdx, line);
+                    }
+                    else
+                    {
+                        int addedIdx = eqMgr.Add2(-1, line, false);
+                        if (addedIdx < 0)
+                        {
+                            // Fallback caso algum comentario tenha caractere rejeitado pelo Add2
+                            int commentPos = line.IndexOf('\'');
+                            if (commentPos > 0)
+                                addedIdx = eqMgr.Add2(-1, line.Substring(0, commentPos).Trim(), false);
+                        }
+
+                        if (addedIdx >= 0)
+                            existingByName[varName] = addedIdx;
+                        else if (warnings != null)
+                            warnings.Add("SOLIDWORKS rejeitou a equacao: " + line);
+                    }
+                }
+            }
+
+            // Reestabelece o vinculo com o .txt externo e avalia tudo
             eqMgr.FilePath = fullTxtPath;
             eqMgr.LinkToFile = true;
             eqMgr.UpdateValuesFromExternalEquationFile();
             eqMgr.EvaluateAll();
-            doc.ForceRebuild3(false);
+            doc.SetSaveFlag();
+        }
 
-            return exp;
+        private static string ExtractVariableNameFromEquation(string eqLine)
+        {
+            if (string.IsNullOrWhiteSpace(eqLine)) return "";
+            int eqPos = eqLine.IndexOf('=');
+            if (eqPos <= 0) return "";
+
+            string lhs = eqLine.Substring(0, eqPos).Trim();
+            if (lhs.StartsWith("\"") && lhs.EndsWith("\"") && lhs.Length >= 2)
+                lhs = lhs.Substring(1, lhs.Length - 2).Trim();
+
+            // Ignora dimensoes de esboco/recurso (ex: D1@Sketch1)
+            if (lhs.Contains("@")) return "";
+            return lhs;
         }
 
         public static AssemblyScanResult ScanActiveAssembly(ISldWorks swApp, bool resolveLightweight)
@@ -343,8 +468,7 @@ namespace SwGvlSheetSync
             if (string.IsNullOrEmpty(fp) || !eqMgr.LinkToFile)
                 return;
 
-            string fullTxt = fp;
-            try { fullTxt = Path.GetFullPath(fp); } catch { }
+            string fullTxt = ResolveTxtPathForModel(modelDoc, fp);
 
             GvlLinkConfig modelCfg = LoadLinkConfigFromModel(modelDoc);
             string refFile = !string.IsNullOrWhiteSpace(modelPath) ? modelPath : fullTxt;
@@ -421,12 +545,14 @@ namespace SwGvlSheetSync
                 return;
             }
 
-            string txtPath = (eqMgr.FilePath ?? "").Trim();
-            if (string.IsNullOrEmpty(txtPath) || !eqMgr.LinkToFile)
+            string rawTxtPath = (eqMgr.FilePath ?? "").Trim();
+            if (string.IsNullOrEmpty(rawTxtPath) || !eqMgr.LinkToFile)
             {
                 report.Warnings.Add("Esta peca nao possui nenhum arquivo GVL (.txt) externo vinculado.");
                 return;
             }
+
+            string txtPath = ResolveTxtPathForModel(partDoc, rawTxtPath);
 
             GvlLinkConfig cfg = LoadLinkConfigFromModel(partDoc);
             if (cfg == null)
@@ -450,8 +576,7 @@ namespace SwGvlSheetSync
                     cfg.EncodingMode,
                     docUnit);
 
-                eqMgr.UpdateValuesFromExternalEquationFile();
-                eqMgr.EvaluateAll();
+                SyncEquationsIntoModel(partDoc, txtPath, exp.GeneratedLines, exp.Warnings);
                 partDoc.ForceRebuild3(false);
 
                 report.UpdatedTxtCount = 1;
@@ -511,13 +636,8 @@ namespace SwGvlSheetSync
 
                     foreach (IModelDoc2 mDoc in entry.ModelDocs)
                     {
-                        IEquationMgr eqMgr = mDoc.GetEquationMgr();
-                        if (eqMgr != null)
-                        {
-                            eqMgr.UpdateValuesFromExternalEquationFile();
-                            eqMgr.EvaluateAll();
-                            updatedDocs.Add(mDoc);
-                        }
+                        SyncEquationsIntoModel(mDoc, entry.TxtPath, exp.GeneratedLines, exp.Warnings);
+                        updatedDocs.Add(mDoc);
                     }
 
                     report.UpdatedTxtCount++;

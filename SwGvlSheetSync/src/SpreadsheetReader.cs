@@ -324,6 +324,7 @@ namespace SwGvlSheetSync
                 SheetName = sheetName,
                 SourcePath = sourcePathOrUrl,
                 VariableCount = lines.Count,
+                GeneratedLines = lines,
                 EvaluatedRows = evalRows,
                 Warnings = warnings
             };
